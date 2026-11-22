@@ -61,6 +61,8 @@ export class MultitrackEngine {
   private sources: AudioBufferSourceNode[] = [];
   private filterNodes: AudioNode[] = [];
   private gains = new Map<string, GainNode>();
+  private activeBus: GainNode | null = null;
+  private fadingOutCleanups = new Set<() => void>();
   private eqEnabled = true;
   private masterVolumeValue = 1;
   private masterMutedValue = false;
@@ -274,7 +276,8 @@ export class MultitrackEngine {
         } else {
           source.connect(gain);
         }
-        gain.connect(this.master);
+        const bus = this.activeBus ?? this.master;
+        gain.connect(bus);
         this.sources.push(source);
         this.gains.set(stem.id, gain);
         source.start(this.startAt, this.offset);
@@ -350,13 +353,149 @@ export class MultitrackEngine {
     this.analyser.disconnect();
   }
 
-  private stopSources(): void {
-    for (const source of this.sources) {
-      source.stop();
-      source.disconnect();
+  crossfadeToStems(
+    nextStems: DecodedStem[],
+    fadeStartAt: number,
+    fadeDurationSeconds: number,
+    nextOffsetSeconds = 0,
+    preserveMixes = false,
+  ): void {
+    if (!nextStems.length) throw new Error("No incoming audio stems provided for crossfade.");
+    if (this.context.state !== "running") throw new Error("The audio context is not running.");
+
+    const safeStartAt = Math.max(this.context.currentTime + 0.01, fadeStartAt);
+    const safeFadeSecs = Math.max(0.05, fadeDurationSeconds);
+    const fadeEndAt = safeStartAt + safeFadeSecs;
+
+    // 1. Move currently playing sources onto a dedicated outgoing fade-out bus
+    const outgoingSources = [...this.sources];
+    const outgoingFilters = [...this.filterNodes];
+    const outgoingGains = Array.from(this.gains.values());
+    const previousBus = this.activeBus;
+
+    const curveSteps = 32;
+    const fadeOutCurve = new Float32Array(curveSteps);
+    const fadeInCurve = new Float32Array(curveSteps);
+    for (let i = 0; i < curveSteps; i++) {
+      const t = i / (curveSteps - 1);
+      fadeOutCurve[i] = Math.cos(t * (Math.PI / 2));
+      fadeInCurve[i] = Math.sin(t * (Math.PI / 2));
     }
-    for (const node of this.filterNodes) node.disconnect();
-    for (const gain of this.gains.values()) gain.disconnect();
+
+    if (outgoingSources.length > 0) {
+      const outgoingBus = this.context.createGain();
+      outgoingBus.gain.setValueAtTime(1, this.context.currentTime);
+      outgoingBus.gain.setValueCurveAtTime(fadeOutCurve, safeStartAt, safeFadeSecs);
+      outgoingBus.connect(this.master);
+
+      for (const gain of outgoingGains) {
+        try { gain.disconnect(); } catch {}
+        gain.connect(outgoingBus);
+      }
+      if (previousBus) {
+        try { previousBus.disconnect(); } catch {}
+      }
+
+      let cleaned = false;
+      let timerId: number | null = null;
+      const cleanupOutgoing = () => {
+        if (cleaned) return;
+        cleaned = true;
+        if (timerId !== null && typeof window !== "undefined") {
+          window.clearTimeout(timerId);
+        }
+        this.fadingOutCleanups.delete(cleanupOutgoing);
+        for (const src of outgoingSources) {
+          try { src.stop(); } catch {}
+          try { src.disconnect(); } catch {}
+        }
+        for (const node of outgoingFilters) {
+          try { node.disconnect(); } catch {}
+        }
+        for (const gain of outgoingGains) {
+          try { gain.disconnect(); } catch {}
+        }
+        try { outgoingBus.disconnect(); } catch {}
+      };
+
+      for (const src of outgoingSources) {
+        try { src.stop(fadeEndAt + 0.03); } catch {}
+      }
+      this.fadingOutCleanups.add(cleanupOutgoing);
+      if (typeof window !== "undefined") {
+        const delayMs = Math.max(100, (fadeEndAt - this.context.currentTime) * 1000 + 120);
+        timerId = window.setTimeout(cleanupOutgoing, delayMs);
+      }
+    }
+
+    // 2. Prepare incoming stems with a 4-beat fade-in bus
+    const previousMixes = preserveMixes
+      ? new Map(this.stems.map((s) => [s.id, { volume: s.volume, muted: s.muted, solo: s.solo }]))
+      : new Map();
+    this.stems = nextStems.map((stem) => {
+      const mix = previousMixes.get(stem.id);
+      return mix ? { ...stem, ...mix } : { ...stem };
+    });
+    this.preSoloMuteSnapshot = null;
+    this.sources = [];
+    this.filterNodes = [];
+    this.gains.clear();
+
+    const incomingBus = this.context.createGain();
+    incomingBus.gain.setValueAtTime(0, this.context.currentTime);
+    incomingBus.gain.setValueCurveAtTime(fadeInCurve, safeStartAt, safeFadeSecs);
+    incomingBus.connect(this.master);
+    this.activeBus = incomingBus;
+
+    this.offset = Math.max(0, Math.min(this.durationSeconds, nextOffsetSeconds));
+    this.startAt = safeStartAt;
+    this.playing = this.offset < this.durationSeconds;
+
+    if (this.playing) {
+      for (const stem of this.stems) {
+        if (this.offset >= stem.buffer.duration) continue;
+        const source = this.context.createBufferSource();
+        const gain = this.context.createGain();
+        source.buffer = stem.buffer;
+        source.playbackRate.value = this.rate;
+        if (this.eqEnabled) {
+          const slot = getStemSlot(stem.role ?? inferStemRole(stem.id));
+          const eq = createStemEqChain(this.context, slot);
+          source.connect(eq.input);
+          eq.output.connect(gain);
+          this.filterNodes.push(...eq.nodes);
+        } else {
+          source.connect(gain);
+        }
+        gain.connect(incomingBus);
+        this.sources.push(source);
+        this.gains.set(stem.id, gain);
+        source.start(safeStartAt, this.offset);
+      }
+      this.updateGains();
+    }
+    this.notify();
+  }
+
+  private stopSources(): void {
+    for (const cleanup of Array.from(this.fadingOutCleanups)) {
+      cleanup();
+    }
+    this.fadingOutCleanups.clear();
+    for (const source of this.sources) {
+      try { source.stop(); } catch {}
+      try { source.disconnect(); } catch {}
+    }
+    for (const node of this.filterNodes) {
+      try { node.disconnect(); } catch {}
+    }
+    for (const gain of this.gains.values()) {
+      try { gain.disconnect(); } catch {}
+    }
+    if (this.activeBus) {
+      try { this.activeBus.disconnect(); } catch {}
+      this.activeBus = null;
+    }
     this.sources = [];
     this.filterNodes = [];
     this.gains.clear();

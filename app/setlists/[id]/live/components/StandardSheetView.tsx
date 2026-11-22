@@ -158,7 +158,7 @@ export function StandardSheetView(props: StandardSheetViewProps) {
 
         {upcomingTrackItem?.songs && (
           <div className="pt-2 animate-in fade-in duration-300">
-            <div onClick={() => { handleUserSelectTrackBadge(currentTrackIndex + 1); document.getElementById("fixed-live-header")?.scrollIntoView({ behavior: "smooth" }); }} className="w-full bg-surface-container-lowest border border-dashed border-outline-variant/30 hover:bg-surface-container-high rounded-2xl p-5 text-center cursor-pointer transition-all select-none group shadow-sm">
+            <div onClick={() => { handleUserSelectTrackBadge(currentTrackIndex + 1); scrollContainerRef.current?.scrollTo({ top: 0, behavior: "smooth" }); }} className="w-full bg-surface-container-lowest border border-dashed border-outline-variant/30 hover:bg-surface-container-high rounded-2xl p-5 text-center cursor-pointer transition-all select-none group shadow-sm">
               <span className="text-[10px] font-black tracking-widest text-outline uppercase block mb-0.5">Up Next</span>
               <h4 className="font-extrabold text-[15px] text-on-surface group-hover:text-primary transition-colors flex justify-center items-center gap-1.5">
                 <span className="material-symbols-outlined !text-[16px]">fast_forward</span>

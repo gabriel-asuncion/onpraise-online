@@ -7,7 +7,7 @@ import {
   getSongAudioStems, inferStemRole, isDirectoryHandlePickerSupported,
   pickAndSaveRootAudioFolder, preloadLibraryStemsFromDirectoryHandle,
   preloadLibraryStemsFromFileList, removeSongAudioStem, resolveSongAudioStems,
-  saveLinkedFallbackFolderName, saveStemsZipToDeviceDownloads, saveSongAudioStem,
+  saveLinkedFallbackFolderName, saveStemsZipToLinkedFolderOrDownloads, saveSongAudioStem,
   verifyFolderPermission, type AudioDirectoryHandle, type StoredAudioStem,
 } from "../../../../../lib/offline-audio";
 import { expandAndFilterStemFiles } from "../../../../../lib/zip-audio";
@@ -229,10 +229,14 @@ export function VolumeMixerModal({
   const selectedSlot = useRef<StemSlot | null>(null);
   const revision = useRef(0);
   const abortRef = useRef<AbortController | null>(null);
+  const driveAbortRef = useRef<AbortController | null>(null);
+  const onStemsChangedRef = useRef(onStemsChanged);
+  onStemsChangedRef.current = onStemsChanged;
   const getEngine = multitrack?.getEngine;
   const loadWhilePaused = multitrack?.loadWhilePaused;
 
   const reportError = useCallback((reason: unknown) => {
+    if (reason instanceof DOMException && reason.name === "AbortError") return;
     console.error("Stage mixer local audio error:", reason);
     setError(reason instanceof Error ? reason.message : "Could not update local audio.");
   }, []);
@@ -249,9 +253,9 @@ export function VolumeMixerModal({
           resolveSongAudioStems(userId, songId, songTitle ?? "", controller.signal),
           getSavedAudioFolderHandle(userId),
         ]);
-        if (current !== revision.current) return;
+        if (current !== revision.current || controller.signal.aborted) return;
         setStems(saved);
-        onStemsChanged?.(saved);
+        onStemsChangedRef.current?.(saved);
         setLoadedKey(`${userId}:${songId}`);
         const fallbackName = getLinkedFallbackFolderName(userId);
         const resolvedFolderName = folder?.folderName ?? fallbackName;
@@ -260,22 +264,35 @@ export function VolumeMixerModal({
         folderRef.current = folder?.handle ?? null;
         if (folder?.handle) {
           const perm = await folder.handle.queryPermission({ mode: "read" });
-          if (current === revision.current) setFolderNeedsPermission(perm !== "granted");
+          if (current === revision.current && !controller.signal.aborted) {
+            setFolderNeedsPermission(perm !== "granted");
+          }
         } else {
           setFolderNeedsPermission(false);
         }
-        if (onStemsChanged || !getEngine || !loadWhilePaused || saved.length === 0) return;
+        if (onStemsChangedRef.current || !getEngine || !loadWhilePaused || saved.length === 0) return;
         const engine = getEngine();
         if (engine.getStemMixes().length === 0 && !engine.isPlaying) {
           await loadWhilePaused(saved.map((stem) => ({ id: stem.stemId, blob: stem.blob, role: stem.role, sourceVersion: stem.updatedAt })), controller.signal);
         }
       } catch (reason) {
-        if (current === revision.current) reportError(reason);
+        if (current === revision.current && !controller.signal.aborted) reportError(reason);
       }
     };
     void start();
-    return () => { revision.current += 1; controller.abort(); folderRef.current = null; };
-  }, [isOpen, audioSource, userId, songId, getEngine, loadWhilePaused, reportError, onStemsChanged]);
+    return () => {
+      revision.current += 1;
+      controller.abort("Modal closed or song changed");
+      folderRef.current = null;
+    };
+  }, [isOpen, audioSource, userId, songId, songTitle, getEngine, loadWhilePaused, reportError]);
+
+  useEffect(() => {
+    if (!isOpen) {
+      driveAbortRef.current?.abort("Modal closed");
+      driveAbortRef.current = null;
+    }
+  }, [isOpen]);
 
   useEffect(() => {
     if (!isOpen || audioSource !== "local" || !getEngine) return;
@@ -378,16 +395,23 @@ export function VolumeMixerModal({
       setIsDriveOpen(true);
       return;
     }
+    driveAbortRef.current?.abort("Superseded by new Drive refresh");
+    const driveController = new AbortController();
+    driveAbortRef.current = driveController;
     setIsDriveOpen(true);
     setDriveLoading(true);
     setError(null);
     try {
-      const files = await listPublicDriveStems(abortRef.current?.signal);
-      setDriveFiles(files);
+      const files = await listPublicDriveStems(driveController.signal);
+      if (!driveController.signal.aborted) {
+        setDriveFiles(files);
+      }
     } catch (reason) {
-      if (!abortRef.current?.signal.aborted) reportError(reason);
+      if (!driveController.signal.aborted) reportError(reason);
     } finally {
-      setDriveLoading(false);
+      if (!driveController.signal.aborted) {
+        setDriveLoading(false);
+      }
     }
   }, [driveFiles.length, reportError]);
 
@@ -424,7 +448,11 @@ export function VolumeMixerModal({
           downloaded.push(file);
         }
 
-        setDriveStatus("Extracting stems & saving ZIP to Downloads...");
+        setDriveStatus(
+          hasFolder
+            ? `Extracting stems & saving ZIP to "${linkedFolderName || "linked folder"}"...`
+            : "Extracting stems & saving ZIP to Downloads...",
+        );
         setDriveProgress({
           percent: 100,
           loadedBytes: completedBytes,
@@ -432,8 +460,16 @@ export function VolumeMixerModal({
           phase: "extracting",
         });
         const importedStems = await importFiles(downloaded, signal);
-        if (!signal.aborted && importedStems.length > 0) {
-          await saveStemsZipToDeviceDownloads(downloaded, importedStems, songTitle);
+        if (!signal.aborted && importedStems.length > 0 && userId) {
+          const savedTarget = await saveStemsZipToLinkedFolderOrDownloads(
+            userId,
+            downloaded,
+            importedStems,
+            songTitle,
+          );
+          if (savedTarget === "linked-folder") {
+            setPreloadStatus(`Saved "${songTitle || "song"}" ZIP to linked folder "${linkedFolderName || "Stems"}".`);
+          }
         }
         setIsDriveOpen(false);
       } finally {
@@ -743,33 +779,20 @@ export function VolumeMixerModal({
               </div>
             </div>
           )}
-          {hasFolder && folderRef.current && (
-            <button
-              type="button"
-              className="rounded-lg border border-amber-400/35 bg-amber-500/15 px-3 py-1.5 text-amber-200 transition-colors hover:bg-amber-500/25 disabled:opacity-40"
-              disabled={busy || playing || !userId || !songId || !multitrack}
-              onClick={() => void run(async (signal) => {
-                if (!userId || !songId || !folderRef.current) return;
-                if (!await verifyFolderPermission(folderRef.current)) {
-                  throw new Error("Folder permission was not granted.");
-                }
-                if (signal.aborted) return;
-                setFolderNeedsPermission(false);
-                const files = await findSongAudioFiles(folderRef.current, songId, songTitle ?? "");
-                if (!files.length) {
-                  throw new Error(`No matching stem files for "${songTitle || songId}" were found in ${linkedFolderName || "the linked folder"}.`);
-                }
-                await importFiles(files, signal);
-              })}
-            >
-              {folderNeedsPermission ? "Authorize Folder" : "Scan Folder"}
-            </button>
-          )}
           <button
             type="button"
-            className="rounded-lg bg-[#38383d] hover:bg-[#44444a] border border-white/10 px-3 py-1.5 transition-colors disabled:opacity-40"
+            aria-pressed={hasFolder}
+            className={`rounded-lg border px-3 py-1.5 transition-colors disabled:opacity-40 ${
+              hasFolder
+                ? "border-emerald-400/50 bg-emerald-600/25 text-emerald-200 hover:bg-emerald-600/35"
+                : "border-white/10 bg-[#38383d] text-zinc-200 hover:bg-[#44444a]"
+            }`}
             disabled={busy || playing || !userId || !songId || !multitrack}
-            title={linkedFolderName ? `Linked folder: ${linkedFolderName} (click to assign a different folder)` : "Assign a local folder on this device to check first for stem files"}
+            title={
+              hasFolder
+                ? `Linked folder: ${linkedFolderName || "Stems"} — click to assign another folder or cancel`
+                : "Assign a folder where Google Drive & imported stems (Song_name - Artist.zip) are stored"
+            }
             onClick={() => {
               if (!userId || !songId) {
                 reportError(new Error("Select a song and sign in first."));
@@ -784,6 +807,9 @@ export function VolumeMixerModal({
                 try {
                   saved = await pickAndSaveRootAudioFolder(userId);
                 } catch (err) {
+                  if (err instanceof DOMException && err.name === "AbortError") {
+                    return;
+                  }
                   if (err instanceof DOMException && err.name === "SecurityError") {
                     folderFallbackInput.current?.click();
                     return;
@@ -793,7 +819,7 @@ export function VolumeMixerModal({
                 const handle = saved.handle;
                 if (!await verifyFolderPermission(handle)) throw new Error("Folder permission was not granted.");
                 if (signal.aborted) return;
-                setPreloadStatus(`Scanning "${saved.folderName}" & preloading stems...`);
+                setPreloadStatus(`Scanning "${saved.folderName}" & mounting stems...`);
                 folderRef.current = handle;
                 setHasFolder(true);
                 setLinkedFolderName(saved.folderName);
@@ -808,37 +834,21 @@ export function VolumeMixerModal({
                 if (currentSongStems.length > 0) {
                   await reload(signal);
                   setPreloadStatus(
-                    `Preloaded stems for ${matchedSongCount} song${matchedSongCount === 1 ? "" : "s"} from "${saved.folderName}".`,
+                    `Folder Linked ("${saved.folderName}") — mounted stems for "${songTitle || songId}" (${matchedSongCount} song${matchedSongCount === 1 ? "" : "s"} indexed).`,
                   );
                 } else {
                   setStems([]);
                   onStemsChanged?.([]);
                   setPreloadStatus(
                     matchedSongCount > 0
-                      ? `Preloaded ${matchedSongCount} other song${matchedSongCount === 1 ? "" : "s"}, but no stems matched "${songTitle || songId}". Switched to YouTube audio.`
-                      : `No stems found for "${songTitle || songId}" in "${saved.folderName}". Switched to YouTube audio.`,
+                      ? `Folder Linked ("${saved.folderName}") — indexed ${matchedSongCount} song${matchedSongCount === 1 ? "" : "s"}, none matched "${songTitle || songId}".`
+                      : `Folder Linked ("${saved.folderName}") — no matching "${songTitle || songId}" ZIP found yet.`,
                   );
-                  onNoStemsFallbackToYoutube?.();
                 }
               });
             }}
           >
-            {hasFolder ? `Folder: ${linkedFolderName || "Linked"}` : "Link Folder"}
-          </button>
-          <button
-            type="button"
-            className="rounded-lg border border-emerald-400/35 bg-emerald-500/15 px-3 py-1.5 text-emerald-200 transition-colors hover:bg-emerald-500/25 disabled:opacity-40"
-            disabled={busy || playing || !userId || !songId || !multitrack}
-            title="Select your system Downloads folder (or any folder) to preload stems across your library"
-            onClick={() => {
-              if (!userId || !songId) {
-                reportError(new Error("Select a song and sign in first."));
-                return;
-              }
-              folderFallbackInput.current?.click();
-            }}
-          >
-            Link Downloads
+            {hasFolder ? "Folder Linked" : "Link Folder"}
           </button>
           <div className="ml-auto flex items-center gap-2">
             {assignMode && <button type="button" disabled={!onApplySmcStemPreset} className="rounded-lg bg-cyan-500/15 text-cyan-300 border border-cyan-400/30 hover:bg-cyan-500/25 px-3 py-1.5 transition-colors disabled:opacity-40" onClick={onApplySmcStemPreset}>Auto-Map Strips 3–8</button>}

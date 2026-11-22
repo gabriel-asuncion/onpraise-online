@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { MultitrackEngine, type DecodedStem, type StemWaveform } from "../lib/multitrack-engine";
 import type { StemRole } from "../lib/offline-audio";
 
@@ -64,6 +64,40 @@ export function useMultitrackEngine(getAudioContext: () => AudioContext | null) 
     loadRevisionRef.current += 1;
   }, []);
 
+  const loadDecoded = useCallback((decodedStems: DecodedStem[], preserveMixes = true) => {
+    loadRevisionRef.current += 1;
+    const engine = getEngine();
+    const previous = preserveMixes
+      ? new Map(engine.getStemMixes().map((mix) => [mix.id, mix]))
+      : new Map();
+    const cloned: DecodedStem[] = decodedStems.map((stem) => {
+      const mix = previous.get(stem.id);
+      return {
+        ...stem,
+        ...(mix ? { volume: mix.volume, muted: mix.muted, solo: mix.solo } : {}),
+      };
+    });
+    engine.setStems(cloned);
+    setCurrentTimeSeconds(0);
+    setDurationSeconds(engine.durationSeconds);
+    return true;
+  }, [getEngine]);
+
+  const crossfadeToDecoded = useCallback((
+    decodedStems: DecodedStem[],
+    fadeStartAt: number,
+    fadeDurationSeconds: number,
+    nextOffsetSeconds = 0,
+    preserveMixes = false,
+  ) => {
+    loadRevisionRef.current += 1;
+    const engine = getEngine();
+    engine.crossfadeToStems(decodedStems, fadeStartAt, fadeDurationSeconds, nextOffsetSeconds, preserveMixes);
+    setCurrentTimeSeconds(engine.currentTimeSeconds);
+    setDurationSeconds(engine.durationSeconds);
+    return true;
+  }, [getEngine]);
+
   const loadWhilePaused = useCallback(async (inputs: MultitrackInput[], signal?: AbortSignal) => {
     const revision = ++loadRevisionRef.current;
     const engine = getEngine();
@@ -116,8 +150,16 @@ export function useMultitrackEngine(getAudioContext: () => AudioContext | null) 
 
   useEffect(() => {
     let frame = 0;
+    let lastReported = -1;
     const update = () => {
-      if (engineRef.current) setCurrentTimeSeconds(engineRef.current.currentTimeSeconds);
+      const engine = engineRef.current;
+      if (engine) {
+        const next = engine.currentTimeSeconds;
+        if (Math.abs(next - lastReported) >= 0.03 || (next === 0 && lastReported !== 0)) {
+          lastReported = next;
+          setCurrentTimeSeconds((prev) => (prev === next ? prev : next));
+        }
+      }
       frame = requestAnimationFrame(update);
     };
     frame = requestAnimationFrame(update);
@@ -131,9 +173,11 @@ export function useMultitrackEngine(getAudioContext: () => AudioContext | null) 
     };
   }, []);
 
-  return {
+  return useMemo(() => ({
     getEngine,
     load,
+    loadDecoded,
+    crossfadeToDecoded,
     loadWhilePaused,
     cancelLoad,
     clear,
@@ -145,5 +189,21 @@ export function useMultitrackEngine(getAudioContext: () => AudioContext | null) 
     waveforms,
     currentTimeSeconds,
     durationSeconds,
-  };
+  }), [
+    getEngine,
+    load,
+    loadDecoded,
+    crossfadeToDecoded,
+    loadWhilePaused,
+    cancelLoad,
+    clear,
+    toggleStemMute,
+    toggleStemSolo,
+    eqEnabled,
+    setEqEnabled,
+    mixes,
+    waveforms,
+    currentTimeSeconds,
+    durationSeconds,
+  ]);
 }

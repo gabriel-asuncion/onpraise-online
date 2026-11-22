@@ -47,11 +47,14 @@ async function parseDriveError(response: Response, fallback: string): Promise<st
   return `${fallback} (HTTP ${response.status})`;
 }
 
-export async function listPublicDriveStems(signal?: AbortSignal): Promise<DriveStemFile[]> {
-  const { apiKey, folderId } = getDriveConfig();
+async function fetchDriveFolderChildren(
+  folderId: string,
+  apiKey: string,
+  signal?: AbortSignal,
+): Promise<DriveStemFile[]> {
   const escapedFolderId = folderId.replace(/'/g, "\\'");
   const query = `'${escapedFolderId}' in parents and trashed = false`;
-  const collected: DriveStemFile[] = [];
+  const items: DriveStemFile[] = [];
   let pageToken: string | undefined;
 
   do {
@@ -60,6 +63,8 @@ export async function listPublicDriveStems(signal?: AbortSignal): Promise<DriveS
       fields: "nextPageToken,files(id,name,mimeType,size,modifiedTime)",
       orderBy: "name",
       pageSize: "200",
+      supportsAllDrives: "true",
+      includeItemsFromAllDrives: "true",
       key: apiKey,
     });
     if (pageToken) params.set("pageToken", pageToken);
@@ -70,11 +75,43 @@ export async function listPublicDriveStems(signal?: AbortSignal): Promise<DriveS
     }
 
     const data = (await response.json()) as { files?: DriveStemFile[]; nextPageToken?: string };
-    for (const file of data.files ?? []) {
-      if (isSupportedStemAsset(file)) collected.push(file);
-    }
+    items.push(...(data.files ?? []));
     pageToken = data.nextPageToken;
   } while (pageToken);
+
+  return items;
+}
+
+export async function listPublicDriveStems(signal?: AbortSignal): Promise<DriveStemFile[]> {
+  const { apiKey, folderId } = getDriveConfig();
+  const rootEntries = await fetchDriveFolderChildren(folderId, apiKey, signal);
+  const collected: DriveStemFile[] = [];
+  const subfolders: DriveStemFile[] = [];
+
+  for (const entry of rootEntries) {
+    if (entry.mimeType === "application/vnd.google-apps.folder") {
+      subfolders.push(entry);
+    } else if (isSupportedStemAsset(entry)) {
+      collected.push(entry);
+    }
+  }
+
+  if (subfolders.length > 0) {
+    const nestedResults = await Promise.all(
+      subfolders.map(async (folder) => {
+        const children = await fetchDriveFolderChildren(folder.id, apiKey, signal);
+        return children
+          .filter(isSupportedStemAsset)
+          .map((child) => ({
+            ...child,
+            name: `${folder.name} - ${child.name}`,
+          }));
+      }),
+    );
+    for (const group of nestedResults) {
+      collected.push(...group);
+    }
+  }
 
   return collected.sort((a, b) => a.name.localeCompare(b.name));
 }

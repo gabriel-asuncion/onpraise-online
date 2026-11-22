@@ -911,19 +911,23 @@ export default function SoloPracticeRoomPage() {
           cancelFutureAudio();
           const song = activeSongRef.current;
           const now = getGlobalTime();
-          const startAt = audioCtx.currentTime + 0.065;
+          const startAt = Math.max(audioCtx.currentTime + 0.025, audioCtx.currentTime + ((jumpTime - now) / 1000));
           const sectionStartBeat = beatMapRef.current.sectionStartBeats[targetSectionIdx] || 0;
+          const localOffsetMs = Math.max(0, song.youtube_sync_offset_ms || 0);
           const elapsedMs = isInitialStart
             ? (exactStartBeat !== undefined && exactStartBeat !== null
                 ? (exactStartBeat - sectionStartBeat) * beatSpeedSecs * 1000
                 : 0)
-            : now + (startAt - audioCtx.currentTime) * 1000 - jumpTime;
-          const rawTime = (sectionStartBeat * beatSpeedSecs * 1000 + elapsedMs + (song.youtube_sync_offset_ms || 0)) / 1000;
+            : Math.max(0, now + (startAt - audioCtx.currentTime) * 1000 - jumpTime);
+          const rawTime = (sectionStartBeat * beatSpeedSecs * 1000 + elapsedMs + localOffsetMs) / 1000;
           try {
             const sourceStartAt = startAt + Math.max(0, -rawTime);
             const sourceOffset = Math.max(0, rawTime);
             const sourceGlobalTime = now + (sourceStartAt - audioCtx.currentTime) * 1000;
             multitrack.getEngine().play(sourceOffset, sourceStartAt);
+            audioContextStartTimeRef.current = sourceStartAt - (sourceOffset - localOffsetMs / 1000);
+            mdSectionStartTimeRef.current =
+              sourceGlobalTime - ((sourceOffset - localOffsetMs / 1000 - sectionStartBeat * beatSpeedSecs) * 1000);
             localClockRef.current = {
               audioTime: audioCtx.currentTime, globalTime: now,
               sourceStartAt, sourceOffset, sourceGlobalTime,
@@ -1056,7 +1060,7 @@ export default function SoloPracticeRoomPage() {
       exactBeat === undefined &&
       prevClick !== null &&
       prevClick.sectionIndex === playableIndex &&
-      nowMs - prevClick.time <= 450;
+      nowMs - prevClick.time <= 380;
 
     if ((clickTimeoutRef.current || isDoubleClick) && exactBeat === undefined) {
       if (clickTimeoutRef.current) {
@@ -1071,16 +1075,26 @@ export default function SoloPracticeRoomPage() {
       if (clickTimeoutRef.current) clearTimeout(clickTimeoutRef.current);
       clickTimeoutRef.current = setTimeout(() => {
         clickTimeoutRef.current = null;
-        let jumpTime = getGlobalTime() + 150;
-        if (mdSectionStartTimeRef.current && activeSongRef.current && isPlayingRef.current) {
-          const measureDurationMs = (60 / (activeSongRef.current.tempo || 75)) * 4000; 
-          jumpTime = getGlobalTime() + (measureDurationMs - ((getGlobalTime() - mdSectionStartTimeRef.current) % measureDurationMs));
+        const nowGlobal = getGlobalTime();
+        let jumpTime = nowGlobal + 150;
+        if (mdSectionStartTimeRef.current && activeSongRef.current && isPlayingRef.current && exactBeat === undefined) {
+          const meter = getTimelineMeter(activeSongRef.current.section_timings);
+          const measureDurationMs = (60 / (activeSongRef.current.tempo || 75)) * 1000 * meter.quarterBeatsPerMeasure;
+          const elapsedInSection = Math.max(0, nowGlobal - mdSectionStartTimeRef.current);
+          const remainderInMeasure = elapsedInSection % measureDurationMs;
+          let msToNextBarline = remainderInMeasure === 0
+            ? measureDurationMs
+            : (measureDurationMs - remainderInMeasure);
+          if (msToNextBarline < 110) msToNextBarline += measureDurationMs;
+
+          jumpTime = nowGlobal + msToNextBarline;
           pendingQuantizedJumpRef.current = { trackIndex: 0, sectionIndex: playableIndex, jumpTime };
           setQueuedSectionIndex(playableIndex);
-          if (sectionsRef.current[playableIndex]) playGuideCue(sectionsRef.current[playableIndex].section_name);
-          hasPlayedCueRef.current = true; 
+          if (sectionsRef.current[playableIndex] && msToNextBarline >= 300) {
+            playGuideCue(sectionsRef.current[playableIndex].section_name);
+          }
         } else { executeJumpNow(0, playableIndex, jumpTime, false, "explicit-jump"); }
-      }, exactBeat !== undefined ? 0 : 320);
+      }, exactBeat !== undefined ? 0 : 260);
     }
   }
 
@@ -1415,7 +1429,13 @@ export default function SoloPracticeRoomPage() {
       return () => controller.abort();
     }
     setIsStemsLoading(true);
-    void resolveSongAudioStems(realUserId, songId, activeSong?.title ?? "", controller.signal).then(async (stems) => {
+    void resolveSongAudioStems(
+      realUserId,
+      songId,
+      activeSong?.title ?? "",
+      controller.signal,
+      activeSong?.artist ?? "",
+    ).then(async (stems) => {
       if (controller.signal.aborted) return;
       setStoredStems(stems);
       if (stems.length > 0) {
@@ -1436,7 +1456,7 @@ export default function SoloPracticeRoomPage() {
       setLocalAudioError(error instanceof Error ? error.message : "Could not load local stems.");
     }).finally(() => { if (!controller.signal.aborted) setIsStemsLoading(false); });
     return () => { controller.abort(); };
-  }, [realUserId, songId, activeSong?.id, isOnline, clearStems, loadWhilePaused]);
+  }, [realUserId, songId, activeSong?.id, activeSong?.artist, isOnline, clearStems, loadWhilePaused]);
 
   function selectAudioSource(source: AudioSourceMode) {
     if (source === "youtube" && !isOnline) {
@@ -1448,11 +1468,44 @@ export default function SoloPracticeRoomPage() {
       return;
     }
     savedAudioSourceRef.current = source;
-    changeAudioSource(resolveEffectiveAudioSource(source, isOnline));
+    const effective = resolveEffectiveAudioSource(source, isOnline);
+    changeAudioSource(effective);
     void saveAudioSourcePreference(realUserId, source).catch((error: unknown) => {
       console.error("Could not save the audio source preference.", error);
       setLocalAudioError(error instanceof Error ? error.message : "Could not save the audio source preference.");
     });
+
+    if (effective === "local" && songId && activeSongRef.current) {
+      setIsStemsLoading(true);
+      void resolveSongAudioStems(
+        realUserId,
+        songId,
+        activeSongRef.current.title ?? "",
+        undefined,
+        activeSongRef.current.artist ?? "",
+        true,
+      )
+        .then(async (stems) => {
+          setStoredStems(stems);
+          if (stems.length > 0) {
+            await loadWhilePaused(
+              stems.map((stem) => ({
+                id: stem.stemId,
+                blob: stem.blob,
+                role: stem.role,
+                sourceVersion: stem.updatedAt,
+              })),
+            );
+          } else if (isOnline) {
+            applyEffectiveSource("youtube");
+          }
+        })
+        .catch((error: unknown) => {
+          console.error("Could not auto-mount stems from linked folder.", error);
+          setLocalAudioError(error instanceof Error ? error.message : "Could not load local stems.");
+        })
+        .finally(() => setIsStemsLoading(false));
+    }
   }
 
   function updateStemMidi(slot: StemSlot, action: "vol" | "mute" | "solo", value?: number) {

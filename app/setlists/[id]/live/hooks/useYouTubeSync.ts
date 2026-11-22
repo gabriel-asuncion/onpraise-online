@@ -3,39 +3,58 @@ import type { SongRecord } from "../types/setlist";
 
 interface UseYouTubeSyncProps {
   activeSong: SongRecord | null;
+  setlistSongs?: Array<SongRecord | null | undefined>;
   youtubeVolumeRef: MutableRefObject<number>;
-  isYoutubeSyncEnabled: boolean; 
+  isYoutubeSyncEnabled: boolean;
   onPlaybackStarted?: (currentTimeSeconds: number, videoId?: string) => void;
   onPlaybackError?: () => void;
 }
 
 type YouTubePlayer = {
   cueVideoById?: (videoId: string) => void;
+  destroy?: () => void;
   getCurrentTime?: () => number;
   getPlayerState?: () => number;
   getVideoData?: () => { video_id?: string };
+  mute?: () => void;
   pauseVideo?: () => void;
   playVideo?: () => void;
   seekTo?: (seconds: number, allowSeekAhead: boolean) => void;
   setVolume?: (volume: number) => void;
+  unMute?: () => void;
 };
 
+type PooledPlayerEntry = {
+  player: YouTubePlayer;
+  ready: boolean;
+  container: HTMLDivElement;
+};
+
+const YOUTUBE_ID_REGEX = /^.*(youtu.be\/|v\/|u\/\w\/|embed\/|watch\?v=|&v=)([^#&?]*).*/;
+
+export function extractYoutubeVideoId(url?: string | null): string | null {
+  const match = url?.match(YOUTUBE_ID_REGEX);
+  return match?.[2]?.length === 11 ? match[2] : null;
+}
+
 export function useYouTubeSync({
-  activeSong, youtubeVolumeRef, isYoutubeSyncEnabled, onPlaybackStarted, onPlaybackError
+  activeSong,
+  setlistSongs,
+  youtubeVolumeRef,
+  isYoutubeSyncEnabled,
+  onPlaybackStarted,
+  onPlaybackError,
 }: UseYouTubeSyncProps) {
-  
   const [isYtBuffering, setIsYtBuffering] = useState<boolean>(false);
   const [isYtPlayerReady, setIsYtPlayerReady] = useState(false);
-  const regExp = /^.*(youtu.be\/|v\/|u\/\w\/|embed\/|watch\?v=|&v=)([^#&?]*).*/;
-  const match = activeSong?.youtube_url?.match(regExp);
-  const youtubeVideoId = match?.[2]?.length === 11 ? match[2] : null;
+  const youtubeVideoId = extractYoutubeVideoId(activeSong?.youtube_url);
 
+  type PooledPlayerMap = Map<string, PooledPlayerEntry>;
   const ytPlayerRef = useRef<YouTubePlayer | null>(null);
-  const loadedVideoIdRef = useRef<string | null>(null);
+  const playerPoolRef = useRef<PooledPlayerMap>(new Map());
   const isYtPlayerReadyRef = useRef<boolean>(false);
-  const ytSyncPendingRef = useRef<boolean>(false); 
-  
-  // ✅ SURGICAL FIX: A synchronous reference so the hardware clock never waits for a React render
+  const ytSyncPendingRef = useRef<boolean>(false);
+
   const isYtBufferingRef = useRef<boolean>(false);
   const isSyncEnabledRef = useRef<boolean>(isYoutubeSyncEnabled);
   isSyncEnabledRef.current = isYoutubeSyncEnabled;
@@ -47,45 +66,110 @@ export function useYouTubeSync({
     onPlaybackErrorRef.current = onPlaybackError;
   }, [onPlaybackStarted, onPlaybackError]);
 
+  const selectYoutubeVideoId = useRef<(videoId: string | null) => void>(() => {});
+  selectYoutubeVideoId.current = (targetVideoId: string | null) => {
+    requestedVideoIdRef.current = targetVideoId;
+
+    // Pause and mute all non-active pooled players so background videos never bleed audio
+    for (const [vid, entry] of playerPoolRef.current.entries()) {
+      if (vid !== targetVideoId) {
+        try {
+          entry.player.mute?.();
+          entry.player.pauseVideo?.();
+        } catch {}
+      }
+    }
+
+    if (!targetVideoId) {
+      ytPlayerRef.current = null;
+      isYtPlayerReadyRef.current = false;
+      setIsYtPlayerReady(false);
+      isYtBufferingRef.current = false;
+      setIsYtBuffering(false);
+      return;
+    }
+
+    const activeEntry = playerPoolRef.current.get(targetVideoId) ?? null;
+    ytPlayerRef.current = activeEntry?.player ?? null;
+    const ready = Boolean(activeEntry?.ready);
+    isYtPlayerReadyRef.current = ready;
+    setIsYtPlayerReady(ready);
+    isYtBufferingRef.current = false;
+    setIsYtBuffering(false);
+
+    if (activeEntry?.ready) {
+      try {
+        activeEntry.player.unMute?.();
+        activeEntry.player.setVolume?.(youtubeVolumeRef.current * 100);
+      } catch {}
+    }
+  };
+
   useEffect(() => {
-    requestedVideoIdRef.current = youtubeVideoId;
+    selectYoutubeVideoId.current(youtubeVideoId);
   }, [youtubeVideoId]);
 
+  const setlistVideoIds = (() => {
+    const seen = new Set<string>();
+    const ids: string[] = [];
+    if (youtubeVideoId) {
+      seen.add(youtubeVideoId);
+      ids.push(youtubeVideoId);
+    }
+    if (setlistSongs) {
+      for (const song of setlistSongs) {
+        const vid = extractYoutubeVideoId(song?.youtube_url);
+        if (vid && !seen.has(vid)) {
+          seen.add(vid);
+          ids.push(vid);
+        }
+      }
+    }
+    return ids;
+  })();
+  const setlistVideoIdsKey = setlistVideoIds.join(",");
+
   useEffect(() => {
-    if (!youtubeVideoId || !isYoutubeSyncEnabled) return;
+    if (!isYoutubeSyncEnabled || setlistVideoIds.length === 0) return;
     let isActive = true;
     let readinessTimer: ReturnType<typeof setTimeout> | null = null;
+    const staggerTimers: ReturnType<typeof setTimeout>[] = [];
 
-    const initPlayer = () => {
-      if (!isActive) return;
-      const youtubeApi = (window as Window & { YT?: { Player?: new (element: string, options: unknown) => YouTubePlayer } }).YT;
-      if (!youtubeApi?.Player) {
-        readinessTimer = setTimeout(initPlayer, 200);
-        return;
-      }
+    const createPlayerForVideo = (
+      youtubeApi: { Player: new (element: HTMLElement | string, options: unknown) => YouTubePlayer },
+      hostEl: HTMLElement,
+      videoId: string
+    ) => {
+      if (!isActive || playerPoolRef.current.has(videoId)) return;
+      const childEl = document.createElement("div");
+      childEl.id = `yt-pool-player-${videoId}`;
+      hostEl.appendChild(childEl);
 
-      if (ytPlayerRef.current && isYtPlayerReadyRef.current && typeof ytPlayerRef.current.cueVideoById === "function") {
-        const currentVideoId = requestedVideoIdRef.current;
-        if (currentVideoId && loadedVideoIdRef.current !== currentVideoId) {
-          loadedVideoIdRef.current = currentVideoId;
-          try { ytPlayerRef.current.cueVideoById(currentVideoId); } catch {}
-        }
-      } else if (!ytPlayerRef.current) {
-        loadedVideoIdRef.current = youtubeVideoId;
-        try {
-          ytPlayerRef.current = new youtubeApi.Player("yt-live-player-container", {
-          height: "360", width: "640", videoId: youtubeVideoId,
-          playerVars: { playsinline: 1, controls: 0, disablekb: 1 },
+      try {
+        const player = new youtubeApi.Player(childEl, {
+          height: "360",
+          width: "640",
+          videoId,
+          playerVars: { playsinline: 1, controls: 0, disablekb: 1, rel: 0 },
           events: {
-            onReady: (event: { target: YouTubePlayer & { setVolume: (volume: number) => void } }) => {
-              if (ytPlayerRef.current !== event.target) return;
-              isYtPlayerReadyRef.current = true;
-              setIsYtPlayerReady(true);
-              event.target.setVolume(youtubeVolumeRef.current * 100);
-              const currentVideoId = requestedVideoIdRef.current;
-              if (currentVideoId && loadedVideoIdRef.current !== currentVideoId) {
-                loadedVideoIdRef.current = currentVideoId;
-                event.target.cueVideoById?.(currentVideoId);
+            onReady: (event: { target: YouTubePlayer }) => {
+              const entry = playerPoolRef.current.get(videoId);
+              if (!entry || entry.player !== event.target) return;
+              entry.ready = true;
+              const isCurrent = requestedVideoIdRef.current === videoId;
+              if (isCurrent) {
+                ytPlayerRef.current = event.target;
+                isYtPlayerReadyRef.current = true;
+                setIsYtPlayerReady(true);
+                try {
+                  event.target.unMute?.();
+                  event.target.setVolume?.(youtubeVolumeRef.current * 100);
+                } catch {}
+              } else {
+                try {
+                  event.target.mute?.();
+                  event.target.pauseVideo?.();
+                } catch {}
               }
             },
             onStateChange: (event: {
@@ -95,7 +179,14 @@ export function useYouTubeSync({
                 getVideoData?: () => { video_id?: string };
               };
             }) => {
-              if (ytPlayerRef.current !== event.target) return;
+              if (requestedVideoIdRef.current !== videoId) {
+                if (event.data === 1) {
+                  try {
+                    playerPoolRef.current.get(videoId)?.player.pauseVideo?.();
+                  } catch {}
+                }
+                return;
+              }
               if (event.data === 3) {
                 isYtBufferingRef.current = true;
                 setIsYtBuffering(true);
@@ -109,26 +200,62 @@ export function useYouTubeSync({
                   }
                   onPlaybackStartedRef.current?.(
                     event.target.getCurrentTime?.() ?? 0,
-                    event.target.getVideoData?.().video_id
+                    event.target.getVideoData?.().video_id ?? videoId
                   );
                 }
               }
             },
-            onError: (event: { data: number; target: object }) => {
-              if (ytPlayerRef.current !== event.target) return;
+            onError: (event: { data: number }) => {
+              if (requestedVideoIdRef.current !== videoId) return;
               isYtBufferingRef.current = false;
               setIsYtBuffering(false);
               onPlaybackErrorRef.current?.();
               console.warn("YouTube playback failed; the shared visual timeline will continue.", event.data);
-            }
-          }
-          });
-        } catch (error) {
-          loadedVideoIdRef.current = null;
+            },
+          },
+        });
+
+        playerPoolRef.current.set(videoId, { player, ready: false, container: childEl });
+        if (requestedVideoIdRef.current === videoId) {
+          ytPlayerRef.current = player;
+        }
+      } catch (error) {
+        childEl.remove();
+        if (requestedVideoIdRef.current === videoId) {
           console.warn("Could not initialize the optional YouTube player.", error);
           onPlaybackErrorRef.current?.();
         }
       }
+    };
+
+    const initPool = () => {
+      if (!isActive) return;
+      const youtubeApi = (window as Window & { YT?: { Player?: new (element: HTMLElement | string, options: unknown) => YouTubePlayer } }).YT;
+      const hostEl = document.getElementById("yt-live-player-container");
+      if (!youtubeApi?.Player || !hostEl) {
+        readinessTimer = setTimeout(initPool, 150);
+        return;
+      }
+
+      setlistVideoIds.forEach((videoId, index) => {
+        if (playerPoolRef.current.has(videoId)) return;
+        if (index === 0 || videoId === requestedVideoIdRef.current) {
+          createPlayerForVideo(
+            youtubeApi as { Player: new (element: HTMLElement | string, options: unknown) => YouTubePlayer },
+            hostEl,
+            videoId
+          );
+        } else {
+          const timer = setTimeout(() => {
+            createPlayerForVideo(
+              youtubeApi as { Player: new (element: HTMLElement | string, options: unknown) => YouTubePlayer },
+              hostEl,
+              videoId
+            );
+          }, index * 250);
+          staggerTimers.push(timer);
+        }
+      });
     };
 
     const existingScript = document.querySelector<HTMLScriptElement>('script[src="https://www.youtube.com/iframe_api"]');
@@ -137,18 +264,45 @@ export function useYouTubeSync({
       tag.src = "https://www.youtube.com/iframe_api";
       document.head.appendChild(tag);
     }
-    initPlayer();
+    initPool();
 
     return () => {
       isActive = false;
       if (readinessTimer) clearTimeout(readinessTimer);
-      if (ytPlayerRef.current && typeof ytPlayerRef.current.pauseVideo === "function") ytPlayerRef.current.pauseVideo();
+      staggerTimers.forEach((t) => clearTimeout(t));
     };
-  }, [youtubeVideoId, isYoutubeSyncEnabled]);
+  }, [setlistVideoIdsKey, isYoutubeSyncEnabled]);
 
   useEffect(() => {
-    if (ytPlayerRef.current && isYtPlayerReadyRef.current && typeof ytPlayerRef.current.setVolume === 'function') {
-      try { ytPlayerRef.current.setVolume(youtubeVolumeRef.current * 100); } catch(e) {}
+    if (!isYoutubeSyncEnabled) {
+      for (const entry of playerPoolRef.current.values()) {
+        try {
+          entry.player.pauseVideo?.();
+        } catch {}
+      }
+    }
+  }, [isYoutubeSyncEnabled]);
+
+  useEffect(() => {
+    return () => {
+      for (const entry of playerPoolRef.current.values()) {
+        try {
+          entry.player.destroy?.();
+          entry.container.remove();
+        } catch {}
+      }
+      playerPoolRef.current.clear();
+      ytPlayerRef.current = null;
+      isYtPlayerReadyRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (ytPlayerRef.current && isYtPlayerReadyRef.current && typeof ytPlayerRef.current.setVolume === "function") {
+      try {
+        ytPlayerRef.current.unMute?.();
+        ytPlayerRef.current.setVolume(youtubeVolumeRef.current * 100);
+      } catch {}
     }
   }, [youtubeVolumeRef.current]);
 
@@ -160,6 +314,7 @@ export function useYouTubeSync({
     ytPlayerRef,
     isYtPlayerReadyRef,
     ytSyncPendingRef,
-    isYtBufferingRef
+    isYtBufferingRef,
+    selectYoutubeVideoId: (videoId: string | null) => selectYoutubeVideoId.current(videoId),
   };
 }

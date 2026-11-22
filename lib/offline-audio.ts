@@ -17,8 +17,8 @@ export interface StoredAudioStem {
 }
 
 export interface AudioDirectoryHandle extends FileSystemDirectoryHandle {
-  queryPermission(options: { mode: "read" }): Promise<PermissionState>;
-  requestPermission(options: { mode: "read" }): Promise<PermissionState>;
+  queryPermission(options: { mode: "read" | "readwrite" }): Promise<PermissionState>;
+  requestPermission(options: { mode: "read" | "readwrite" }): Promise<PermissionState>;
   values(): ReturnType<FileSystemDirectoryHandle["values"]>;
 }
 
@@ -84,9 +84,19 @@ export function getLinkedFallbackFolderName(ownerId: string): string | null {
 
 export async function pickAndSaveRootAudioFolder(ownerId: string): Promise<SavedDirectory> {
   const generation = assertOwner(ownerId);
-  const picker = (window as Window & { showDirectoryPicker?: (options: { mode: "read" }) => Promise<AudioDirectoryHandle> }).showDirectoryPicker;
+  const picker = (
+    window as Window & {
+      showDirectoryPicker?: (options?: { mode?: "read" | "readwrite" }) => Promise<AudioDirectoryHandle>;
+    }
+  ).showDirectoryPicker;
   if (!picker) throw new Error("Folder linking is not supported in this browser. Add audio files instead.");
-  const handle = await picker({ mode: "read" });
+  let handle: AudioDirectoryHandle;
+  try {
+    handle = await picker({ mode: "readwrite" });
+  } catch (err) {
+    if (err instanceof DOMException && err.name === "AbortError") throw err;
+    handle = await picker({ mode: "read" });
+  }
   const directory: SavedDirectory = { id: "root_stems_folder", ownerId, handle, folderName: handle.name, updatedAt: new Date().toISOString() };
   const saved = await operation("audio_directory_handles", "readwrite", (store) => store.put(directory), generation);
   if (saved === undefined) throw new Error("The account changed while linking the folder.");
@@ -138,35 +148,99 @@ function matchesNormalizedSongPrefix(rawName: string, normalizedTarget: string):
   return true;
 }
 
-export async function findSongAudioFiles(handle: AudioDirectoryHandle, songId: string, title: string): Promise<File[]> {
-  const id = normalizeAudioName(songId);
-  const normalizedTitle = normalizeAudioName(title);
-  const files: File[] = [];
-  const collectFile = async (file: File) => {
-    if (isZipFile(file)) {
-      files.push(...(await extractAudioFilesFromZip(file)));
-    } else if (
-      !isInstrumentalAudioFile(file.name) &&
-      (file.type.startsWith("audio/") || /\.(wav|mp3|m4a|aac|ogg|flac|aiff?|opus)$/i.test(file.name))
-    ) {
-      files.push(file);
+function scoreSongEntryMatch(rawName: string, normId: string, normTitle: string, normArtist: string): number {
+  const baseName = rawName.replace(/\.[^.]+$/, "").replace(/\s*\(\d+\)\s*$/, "").trim();
+  if (!baseName) return 0;
+
+  const normBase = normalizeAudioName(baseName);
+  if (normId && (normBase === normId || matchesNormalizedSongPrefix(baseName, normId))) {
+    return 100;
+  }
+  if (!normTitle) return 0;
+
+  const dashParts = baseName
+    .split(/\s+[-–—]\s+|_-_| - |- /)
+    .map((p) => normalizeAudioName(p))
+    .filter(Boolean);
+
+  if (dashParts.length >= 2) {
+    const first = dashParts[0];
+    const rest = dashParts.slice(1).join("");
+    const artistMatchesRest = Boolean(normArtist && (rest.includes(normArtist) || normArtist.includes(rest)));
+    const artistMatchesFirst = Boolean(normArtist && (first.includes(normArtist) || normArtist.includes(first)));
+
+    if (first === normTitle) {
+      return artistMatchesRest ? 95 : 75;
     }
-  };
-  for await (const entry of handle.values()) {
-    const matches = Boolean(
-      matchesNormalizedSongPrefix(entry.name, id) || matchesNormalizedSongPrefix(entry.name, normalizedTitle),
-    );
-    if (!matches) continue;
+    if (rest === normTitle) {
+      return artistMatchesFirst ? 90 : 70;
+    }
+  }
+
+  if (normBase === normTitle) return 85;
+  if (matchesNormalizedSongPrefix(baseName, normTitle)) {
+    return normArtist && normBase.includes(normArtist) ? 88 : 65;
+  }
+  return 0;
+}
+
+export async function findSongAudioFiles(
+  handle: AudioDirectoryHandle,
+  songId: string,
+  title: string,
+  artist?: string,
+): Promise<File[]> {
+  const normId = normalizeAudioName(songId);
+  const normTitle = normalizeAudioName(title);
+  const normArtist = normalizeAudioName(artist ?? "");
+  const scoredMatches: Array<{ score: number; files: File[] }> = [];
+
+  const collectFromEntry = async (entry: FileSystemHandle, score: number) => {
+    const bucket: File[] = [];
+    const addFile = async (file: File) => {
+      if (isZipFile(file)) {
+        bucket.push(...(await extractAudioFilesFromZip(file)));
+      } else if (
+        !isInstrumentalAudioFile(file.name) &&
+        (file.type.startsWith("audio/") || /\.(wav|mp3|m4a|aac|ogg|flac|aiff?|opus)$/i.test(file.name))
+      ) {
+        bucket.push(file);
+      }
+    };
+
     if (entry.kind === "file") {
-      await collectFile(await (entry as FileSystemFileHandle).getFile());
+      await addFile(await (entry as FileSystemFileHandle).getFile());
     } else {
       for await (const child of (entry as AudioDirectoryHandle).values()) {
         if (child.kind !== "file") continue;
-        await collectFile(await (child as FileSystemFileHandle).getFile());
+        await addFile(await (child as FileSystemFileHandle).getFile());
       }
     }
+    if (bucket.length > 0) {
+      scoredMatches.push({ score, files: bucket });
+    }
+  };
+
+  for await (const entry of handle.values()) {
+    const score = scoreSongEntryMatch(entry.name, normId, normTitle, normArtist);
+    if (score > 0) {
+      await collectFromEntry(entry, score);
+    } else if (entry.kind === "directory") {
+      // Also check one subfolder level (e.g. Downloads/Stems/Song_name - Artist.zip)
+      try {
+        for await (const nested of (entry as AudioDirectoryHandle).values()) {
+          const nestedScore = scoreSongEntryMatch(nested.name, normId, normTitle, normArtist);
+          if (nestedScore > 0) {
+            await collectFromEntry(nested, nestedScore);
+          }
+        }
+      } catch {}
+    }
   }
-  return files.sort((a, b) => a.name.localeCompare(b.name));
+
+  if (scoredMatches.length === 0) return [];
+  scoredMatches.sort((a, b) => b.score - a.score);
+  return scoredMatches[0].files.sort((a, b) => a.name.localeCompare(b.name));
 }
 
 export async function findSongAudioFilesFromFileList(files: File[], songId: string, title: string): Promise<File[]> {
@@ -381,14 +455,17 @@ export async function saveStemsZipToDeviceDownloads(
   sourceFiles: File[],
   extractedStems: File[],
   songTitle?: string,
+  songArtist?: string,
 ): Promise<void> {
   if (typeof document === "undefined" || extractedStems.length === 0) return;
 
   const cleanTitle = (songTitle ?? "").trim().replace(/[<>:"/\\|?*\x00-\x1f]/g, "").trim();
+  const cleanArtist = (songArtist ?? "").trim().replace(/[<>:"/\\|?*\x00-\x1f]/g, "").trim();
+  const fallbackZipBase = cleanTitle && cleanArtist ? `${cleanTitle} - ${cleanArtist}` : (cleanTitle || "stems");
   const archiveFile =
     sourceFiles.length === 1 && isZipFile(sourceFiles[0])
       ? sourceFiles[0]
-      : await createZipFromFiles(extractedStems, `${cleanTitle || "stems"}.zip`);
+      : await createZipFromFiles(extractedStems, `${fallbackZipBase}.zip`);
 
   const downloadName = formatStemDownloadFileName(archiveFile.name, songTitle);
   const url = URL.createObjectURL(archiveFile);
@@ -400,6 +477,47 @@ export async function saveStemsZipToDeviceDownloads(
   link.click();
   document.body.removeChild(link);
   window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
+}
+
+export async function saveStemsZipToLinkedFolderOrDownloads(
+  ownerId: string,
+  sourceFiles: File[],
+  extractedStems: File[],
+  songTitle?: string,
+  songArtist?: string,
+): Promise<"linked-folder" | "downloads"> {
+  if (extractedStems.length === 0) return "downloads";
+
+  const cleanTitle = (songTitle ?? "").trim().replace(/[<>:"/\\|?*\x00-\x1f]/g, "").trim();
+  const cleanArtist = (songArtist ?? "").trim().replace(/[<>:"/\\|?*\x00-\x1f]/g, "").trim();
+  const fallbackZipBase = cleanTitle && cleanArtist ? `${cleanTitle} - ${cleanArtist}` : (cleanTitle || "stems");
+  const archiveFile =
+    sourceFiles.length === 1 && isZipFile(sourceFiles[0])
+      ? sourceFiles[0]
+      : await createZipFromFiles(extractedStems, `${fallbackZipBase}.zip`);
+  const targetName = formatStemDownloadFileName(archiveFile.name, songTitle);
+
+  try {
+    const savedFolder = await getSavedAudioFolderHandle(ownerId);
+    if (savedFolder?.handle) {
+      let perm = await savedFolder.handle.queryPermission({ mode: "readwrite" });
+      if (perm !== "granted") {
+        perm = await savedFolder.handle.requestPermission({ mode: "readwrite" });
+      }
+      if (perm === "granted") {
+        const fileHandle = await savedFolder.handle.getFileHandle(targetName, { create: true });
+        const writable = await fileHandle.createWritable();
+        await writable.write(archiveFile);
+        await writable.close();
+        return "linked-folder";
+      }
+    }
+  } catch (err) {
+    console.warn("Could not write ZIP directly to linked folder; falling back to browser Downloads.", err);
+  }
+
+  await saveStemsZipToDeviceDownloads(sourceFiles, extractedStems, songTitle, songArtist);
+  return "downloads";
 }
 
 export async function syncFolderFilesToSongStems(
@@ -454,13 +572,18 @@ export async function resolveSongAudioStems(
   songId: string,
   songTitle: string,
   signal?: AbortSignal,
+  songArtist?: string,
+  requestPermissionIfNeeded = false,
 ): Promise<StoredAudioStem[]> {
   try {
     const savedFolder = await getSavedAudioFolderHandle(ownerId);
     if (savedFolder?.handle && !signal?.aborted) {
-      const permission = await savedFolder.handle.queryPermission({ mode: "read" });
+      let permission = await savedFolder.handle.queryPermission({ mode: "read" });
+      if (permission !== "granted" && requestPermissionIfNeeded) {
+        permission = await savedFolder.handle.requestPermission({ mode: "read" });
+      }
       if (permission === "granted" && !signal?.aborted) {
-        const folderFiles = await findSongAudioFiles(savedFolder.handle, songId, songTitle);
+        const folderFiles = await findSongAudioFiles(savedFolder.handle, songId, songTitle, songArtist);
         if (folderFiles.length > 0 && !signal?.aborted) {
           return await syncFolderFilesToSongStems(ownerId, songId, folderFiles, signal);
         }

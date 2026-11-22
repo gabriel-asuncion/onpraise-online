@@ -32,6 +32,7 @@ export interface HardwareClockConfig {
   hasPlayedCueRef: React.MutableRefObject<boolean>;
   queuedSectionIndexRef: React.MutableRefObject<number | null>;
   queuedTrackIndexRef: React.MutableRefObject<number | null>;
+  tracksListRef?: React.MutableRefObject<any[]>;
   isYtBufferingRef?: React.MutableRefObject<boolean>;
   isDoubleMetronomeEnabledRef: React.MutableRefObject<boolean>;
   metronomeSpeedRef?: React.MutableRefObject<MetronomeSpeed>;
@@ -43,6 +44,24 @@ export interface HardwareClockConfig {
   lastVisualMeasureLengthRef: React.MutableRefObject<number>;
   setCurrentMeasureLength: (len: number) => void;
   pendingQuantizedJumpRef: React.MutableRefObject<any>;
+  pendingSongCrossfadeRef?: React.MutableRefObject<{
+    nextTrackIndex: number;
+    targetSectionIndex: number;
+    fadeStartTime: number;
+    songEndTime: number;
+  } | null>;
+  onTriggerSongCrossfade?: (
+    nextTrackIndex: number,
+    targetSectionIndex: number,
+    fadeStartGlobalTime: number,
+    songEndGlobalTime: number,
+    fadeDurationSecs: number,
+  ) => boolean;
+  onCompleteSongCrossfade?: (
+    nextTrackIndex: number,
+    targetSectionIndex: number,
+    songEndGlobalTime: number,
+  ) => void;
   getGlobalTime: () => number;
   getYoutubeTime?: () => number | null;
   seekYoutubeTo?: (seconds: number) => void;
@@ -119,6 +138,7 @@ export function useHardwareClock(config: HardwareClockConfig) {
     let lastMidiBeat: number | null = null;
     const scheduledCalloutTimestamps = new Map<string, number>();
     let lastCalloutResetSignature = "";
+    let announcedCueKey = "";
     let lastHeartbeatTime = 0;
     let lastYoutubeResyncTime = 0;
     let lastObservedYtTime = -1;
@@ -129,10 +149,21 @@ export function useHardwareClock(config: HardwareClockConfig) {
 
       if (!c.isPlayingRef.current || !c.activeSongRef.current || c.sectionsRef.current.length === 0) return;
 
+      if (c.pendingSongCrossfadeRef?.current) {
+        const { nextTrackIndex, targetSectionIndex, songEndTime } = c.pendingSongCrossfadeRef.current;
+        if (c.getGlobalTime() >= songEndTime - 30) {
+          c.pendingSongCrossfadeRef.current = null;
+          c.onCompleteSongCrossfade?.(nextTrackIndex, targetSectionIndex, songEndTime);
+          return;
+        }
+      }
+
       if (c.pendingQuantizedJumpRef.current) {
         const { trackIndex, sectionIndex, jumpTime } = c.pendingQuantizedJumpRef.current;
-        if (c.getGlobalTime() >= jumpTime) {
+        if (c.getGlobalTime() >= jumpTime - 95) {
+          c.pendingQuantizedJumpRef.current = null;
           c.executeJumpNow(trackIndex, sectionIndex, jumpTime, false, "explicit-jump");
+          return;
         }
       }
 
@@ -237,11 +268,84 @@ export function useHardwareClock(config: HardwareClockConfig) {
       const msRemaining = totalDurationMs - visualElapsedMs;
       const measureDurationMs = beatSpeedMsCurrent * meter.quarterBeatsPerMeasure;
 
-      if (elapsedMs >= 0 && !c.hasPlayedCueRef.current && msRemaining > 0 && msRemaining <= measureDurationMs) {
-        c.hasPlayedCueRef.current = true;
-        const nextSecIndex = (c.queuedSectionIndexRef.current !== null) ? c.queuedSectionIndexRef.current : idx + 1;
-        const targetSec = secs[nextSecIndex];
-        if (targetSec && c.playGuideCue) c.playGuideCue(targetSec.section_name);
+      // Trigger crossfade in the final beats leading up to a queued next-song section OR automatic song end
+      const fourBeatsMs = beatSpeedMsCurrent * 4;
+      const maxFadeWindowMs = Math.min(fourBeatsMs, Math.max(beatSpeedMsCurrent, totalDurationMs * 0.75));
+      const hasQueuedCrossTrackJump =
+        c.queuedSectionIndexRef.current !== null &&
+        c.queuedTrackIndexRef.current !== null &&
+        c.queuedTrackIndexRef.current !== c.playingTrackIndexRef.current;
+
+      const canControlTransitions = isCurrentlyMD || !c.localPresenceUserRef.current;
+
+      if (
+        canControlTransitions &&
+        !c.pendingQuantizedJumpRef.current &&
+        !c.pendingSongCrossfadeRef?.current &&
+        c.onTriggerSongCrossfade
+      ) {
+        if (hasQueuedCrossTrackJump) {
+          // Double-click queued next-song section: wait until the final beats of the current section
+          const queuedTrackIdx = c.queuedTrackIndexRef.current as number;
+          const queuedSecIdx = c.queuedSectionIndexRef.current as number;
+          if (msRemaining > 90 && msRemaining <= maxFadeWindowMs + 85) {
+            const transitionTime = c.mdSectionStartTimeRef.current + totalDurationMs;
+            const actualMsRemaining = Math.max(120, transitionTime - globalNow);
+            const fadeDurationSecs = Math.max(0.12, actualMsRemaining / 1000);
+            c.onTriggerSongCrossfade(queuedTrackIdx, queuedSecIdx, globalNow, transitionTime, fadeDurationSecs);
+          }
+        } else if (c.queuedSectionIndexRef.current === null && c.queuedTrackIndexRef.current === null) {
+          // Automatic end-of-song transition into section 0 of the next song
+          const computedSongBeats = Math.max(
+            c.beatMapRef.current.totalBeats || 0,
+            idx === secs.length - 1 ? sectionStartBeat + totalBeats : 0,
+          );
+          const totalSongDurationMs = computedSongBeats * beatSpeedMsCurrent;
+          const elapsedInSongMs = (sectionStartBeat * beatSpeedMsCurrent) + visualElapsedMs;
+          const songMsRemaining = totalSongDurationMs - elapsedInSongMs;
+          if (totalSongDurationMs > 0 && songMsRemaining > 120 && songMsRemaining <= maxFadeWindowMs + 110) {
+            const nextTrackIdx = c.playingTrackIndexRef.current + 1;
+            if (nextTrackIdx < (c.tracksListRef?.current?.length ?? 0)) {
+              const songEndGlobalTime = globalNow + songMsRemaining;
+              const fadeDurationSecs = Math.max(0.15, songMsRemaining / 1000);
+              c.onTriggerSongCrossfade(nextTrackIdx, 0, globalNow, songEndGlobalTime, fadeDurationSecs);
+            }
+          }
+        }
+      }
+
+      if (elapsedMs >= 0 && msRemaining > 0 && msRemaining <= measureDurationMs && !c.pendingQuantizedJumpRef.current) {
+        const hasQueuedTarget = c.queuedSectionIndexRef.current !== null && c.queuedTrackIndexRef.current !== null;
+        const targetTrackIdx = hasQueuedTarget
+          ? (c.queuedTrackIndexRef.current as number)
+          : c.playingTrackIndexRef.current;
+        let targetSecIdx = hasQueuedTarget
+          ? (c.queuedSectionIndexRef.current as number)
+          : idx + 1;
+
+        let targetSections = secs;
+        if (hasQueuedTarget && targetTrackIdx !== c.playingTrackIndexRef.current) {
+          const queuedTrack = c.tracksListRef?.current?.[targetTrackIdx];
+          targetSections =
+            queuedTrack?.custom_structure && queuedTrack.custom_structure.length > 0
+              ? queuedTrack.custom_structure
+              : queuedTrack?.songs?.default_structure || [];
+        } else if (!hasQueuedTarget) {
+          while (
+            targetSecIdx < targetSections.length &&
+            targetSections[targetSecIdx]?.section_name?.toLowerCase().startsWith("spacer")
+          ) {
+            targetSecIdx += 1;
+          }
+        }
+
+        const cueKey = `${c.playingTrackIndexRef.current}:${idx}->${targetTrackIdx}:${targetSecIdx}`;
+        if (announcedCueKey !== cueKey) {
+          announcedCueKey = cueKey;
+          c.hasPlayedCueRef.current = true;
+          const targetSec = targetSections[targetSecIdx];
+          if (targetSec && c.playGuideCue) c.playGuideCue(targetSec.section_name);
+        }
       }
 
       const audioCtx = c.getAudioContext ? c.getAudioContext() : null;
@@ -400,7 +504,7 @@ export function useHardwareClock(config: HardwareClockConfig) {
         c.lastVisualMeasureLengthRef.current = activeMeasureLength;
         c.setCurrentMeasureLength(activeMeasureLength);
       }
-      if (currentVisualBeatPulse !== c.lastVisualBeatRef.current) {
+      if (elapsedMs >= -5 && currentVisualBeatPulse !== c.lastVisualBeatRef.current) {
         c.lastVisualBeatRef.current = currentVisualBeatPulse;
         c.updateMetronomeUI(currentVisualBeatPulse, true, activeMeasureLength, absoluteVisualBeatFloat);
       }
@@ -435,7 +539,7 @@ export function useHardwareClock(config: HardwareClockConfig) {
         c.setActiveLineIndex(targetLineIdx);
       }
 
-      if (elapsedMs >= totalDurationMs) {
+      if (elapsedMs >= totalDurationMs && !c.pendingSongCrossfadeRef?.current) {
         const harmsActiveQueue = c.queuedSectionIndexRef.current !== null && c.queuedTrackIndexRef.current !== null;
         let nextTrackIdx = c.playingTrackIndexRef.current;
         let nextSectionIdx = idx + 1;
