@@ -605,6 +605,20 @@ export async function getSongAudioStems(ownerId: string, songId: string): Promis
   return stems || [];
 }
 
+export async function getAllSongIdsWithStems(ownerId: string): Promise<string[]> {
+  if (!ownerId) return [];
+  const generation = assertOwner(ownerId);
+  const allStems = await operation<StoredAudioStem[]>("song_audio_stems", "readonly", (store) => store.getAll());
+  if (!isCurrentOfflineGeneration(generation)) return [];
+  const ids = new Set<string>();
+  for (const stem of allStems || []) {
+    if (stem.ownerId === ownerId && stem.songId) {
+      ids.add(stem.songId);
+    }
+  }
+  return Array.from(ids);
+}
+
 export async function saveSongAudioStem(stem: StoredAudioStem, generation = assertOwner(stem.ownerId)): Promise<void> {
   if (stem.ownerId !== generation.ownerId || stem.key !== `${stem.ownerId}:${stem.songId}:${stem.stemId}`) {
     throw new Error("Invalid audio stem owner or key.");

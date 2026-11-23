@@ -9,6 +9,38 @@ import { useEngine } from "../../../context/EngineContext";
 import { useOnlineStatus } from "../../../context/NetworkContext";
 import { getSongChordChart } from "../../../../utils/supabase/actions";
 import { useWebAudioEngine } from "../../../setlists/[id]/live/hooks/useWebAudioEngine";
+import { useMultitrackEngine } from "../../../../hooks/useMultitrackEngine";
+import { STEM_MIDI_ACTION_GROUPS } from "../../../setlists/[id]/live/hooks/midiProfiles";
+import { groupStemSlots } from "../../../../lib/stem-slots";
+import {
+  findSongAudioFiles,
+  getLinkedFallbackFolderName,
+  getSavedAudioFolderHandle,
+  getSongAudioStems,
+  inferStemRole,
+  isDirectoryHandlePickerSupported,
+  pickAndSaveRootAudioFolder,
+  preloadLibraryStemsFromDirectoryHandle,
+  preloadLibraryStemsFromFileList,
+  removeSongAudioStem,
+  saveLinkedFallbackFolderName,
+  saveSongAudioStem,
+  saveStemsZipToLinkedFolderOrDownloads,
+  verifyFolderPermission,
+  type AudioDirectoryHandle,
+  type StemRole,
+  type StoredAudioStem,
+} from "../../../../lib/offline-audio";
+import { extractAudioFilesFromZip, isZipFile } from "../../../../lib/zip-audio";
+import {
+  downloadPublicDriveStemFile,
+  findMatchingDriveStemFiles,
+  formatDriveFileSize,
+  isGoogleDriveConfigured,
+  listPublicDriveStems,
+  type DriveDownloadProgress,
+  type DriveStemFile,
+} from "../../../../lib/google-drive-stems";
 import { getYoutubeTimeForTimeline } from "../../../setlists/[id]/live/utils/timeline";
 import { parseAllowedGeniusSongUrl } from "../../../api/lyrics/url-validation";
 import TimelineArrangement, { CALLOUT_CATALOG, getCalloutCatalogItem, type TimelineCallout, type TimelineSection, type TimelineLyricPreview, type TimelineSnap, type MidiControlFeedback } from "./TimelineArrangement";
@@ -101,6 +133,25 @@ interface GeniusSongSource {
   url: string;
   thumbnail?: string;
 }
+
+interface EditorStemChannelRow {
+  stem: StoredAudioStem;
+  folder: boolean;
+  volume: number;
+  muted: boolean;
+  solo: boolean;
+}
+
+const EDITOR_STEM_ROLE_OPTIONS: { value: StemRole; label: string }[] = [
+  { value: "drums", label: "Drums" },
+  { value: "bass", label: "Bass" },
+  { value: "keys", label: "Keys" },
+  { value: "guitars", label: "Guitars" },
+  { value: "vocals", label: "Vocals" },
+  { value: "track", label: "Track / Backing" },
+  { value: "guide", label: "Guide / Cues" },
+  { value: "other", label: "Other" },
+];
 
 // ✅ SURGICAL FIX: Dark-mode ready section palette colors matching the dashboard aesthetic
 const SECTION_BASE_CATALOG = [
@@ -402,7 +453,8 @@ function SongEditContent() {
   const editingSongId = params.id as string;
 
   const editorContentContainerRef = useRef<HTMLDivElement | null>(null);
-  const { activeRole, simulatedUserId, userTeamId, primaryTeamId } = useEngine();
+  const { activeRole, simulatedUserId, realUserId, userTeamId, primaryTeamId } = useEngine();
+  const { isOnline, openNoConnectionModal } = useOnlineStatus();
   const canSaveSong = ["admin", "moderator", "musician"].includes(activeRole);
   const canApproveSongs = ["admin", "moderator"].includes(activeRole);
   const [songApprovalStatus, setSongApprovalStatus] = useState<string | null>(null);
@@ -1077,6 +1129,462 @@ function SongEditContent() {
   }, []);
 
   const { initAudioContext, playZeroLatencyAudio, playScheduledGuideCue, setGuideCueVolume, fetchAndDecodeAudio, getAudioContext, cancelFutureAudio } = useWebAudioEngine();
+  const multitrack = useMultitrackEngine(getAudioContext);
+  const {
+    getEngine: getMultitrackEngine,
+    load: loadMultitrack,
+    cancelLoad: cancelMultitrackLoad,
+    clear: clearMultitrack,
+  } = multitrack;
+
+  // ============================================================================
+  // STEMS & GOOGLE DRIVE ENGINE (LOCAL MULTITRACK + FOLDER + DRIVE DOWNLOADER)
+  // ============================================================================
+  const draftStemSongIdRef = useRef<string>(`draft-song-${crypto.randomUUID()}`);
+  const activeStemSongId = editingSongId && editingSongId !== "new" ? editingSongId : draftStemSongIdRef.current;
+
+  const [audioSource, setAudioSource] = useState<"local" | "youtube">("youtube");
+  const audioSourceRef = useRef<"local" | "youtube">("youtube");
+  audioSourceRef.current = audioSource;
+  const [stemChannels, setStemChannels] = useState<EditorStemChannelRow[]>([]);
+  const stemChannelsRef = useRef<EditorStemChannelRow[]>([]);
+  stemChannelsRef.current = stemChannels;
+  const [hasLocalStems, setHasLocalStems] = useState(false);
+  const [stemsMasterVolume, setStemsMasterVolume] = useState(1);
+  const [isStemMasterMuted, setIsStemMasterMuted] = useState(false);
+  const [folderState, setFolderState] = useState<"unlinked" | "reconnect" | "ready">("unlinked");
+  const [folderName, setFolderName] = useState<string | null>(null);
+  const [stemsBusy, setStemsBusy] = useState(false);
+  const [stemsStatus, setStemsStatus] = useState<string | null>(null);
+  const [stemsError, setStemsError] = useState<string | null>(null);
+  const [isDriveOpen, setIsDriveOpen] = useState(false);
+  const [driveFiles, setDriveFiles] = useState<DriveStemFile[]>([]);
+  const [driveSearchQuery, setDriveSearchQuery] = useState("");
+  const [isListingDrive, setIsListingDrive] = useState(false);
+  const [driveDownloadingId, setDriveDownloadingId] = useState<string | null>(null);
+  const [driveProgress, setDriveProgress] = useState<DriveDownloadProgress | null>(null);
+  const [driveStatus, setDriveStatus] = useState<string | null>(null);
+
+  const stemFolderHandleRef = useRef<AudioDirectoryHandle | null>(null);
+  const savedFolderHandleRef = useRef<AudioDirectoryHandle | null>(null);
+  const hiddenFolderFilesRef = useRef<Set<string>>(new Set());
+  const stemLoadRevisionRef = useRef(0);
+  const stemFileInputRef = useRef<HTMLInputElement | null>(null);
+  const folderFallbackInputRef = useRef<HTMLInputElement | null>(null);
+  const formTitleRef = useRef(formTitle);
+  formTitleRef.current = formTitle;
+  const formArtistRef = useRef(formArtist);
+  formArtistRef.current = formArtist;
+
+  const reloadEditorStems = useCallback(
+    async (handle: AudioDirectoryHandle | null, revision: number) => {
+      const ownerId = realUserId;
+      if (!ownerId || !activeStemSongId) {
+        clearMultitrack();
+        stemChannelsRef.current = [];
+        setStemChannels([]);
+        setHasLocalStems(false);
+        return;
+      }
+
+      const saved = await getSongAudioStems(ownerId, activeStemSongId);
+      const folderFiles =
+        handle && editingSongId !== "new"
+          ? await findSongAudioFiles(handle, activeStemSongId, formTitleRef.current, formArtistRef.current)
+          : [];
+      if (revision !== stemLoadRevisionRef.current) return;
+
+      const previous = new Map(stemChannelsRef.current.map((ch) => [ch.stem.stemId, ch]));
+      const next: EditorStemChannelRow[] = saved.map((stem) => ({
+        stem,
+        folder: false,
+        volume: previous.get(stem.stemId)?.volume ?? 1,
+        muted: previous.get(stem.stemId)?.muted ?? false,
+        solo: previous.get(stem.stemId)?.solo ?? false,
+      }));
+
+      for (const file of folderFiles) {
+        if (hiddenFolderFilesRef.current.has(file.name) || saved.some((s) => s.fileName === file.name)) continue;
+        const stemId = `folder:${file.name}`;
+        next.push({
+          folder: true,
+          volume: previous.get(stemId)?.volume ?? 1,
+          muted: previous.get(stemId)?.muted ?? false,
+          solo: previous.get(stemId)?.solo ?? false,
+          stem: {
+            key: `${ownerId}:${activeStemSongId}:${stemId}`,
+            ownerId,
+            songId: activeStemSongId,
+            stemId,
+            label: file.name,
+            role: inferStemRole(file.name),
+            fileName: file.name,
+            mimeType: file.type,
+            blob: file,
+            updatedAt: new Date().toISOString(),
+          },
+        });
+      }
+
+      if (next.length > 0) {
+        initAudioContext();
+        const loaded = await loadMultitrack(
+          next.map(({ stem }) => ({
+            id: stem.stemId,
+            blob: stem.blob,
+            role: stem.role,
+            sourceVersion: stem.updatedAt,
+          })),
+        );
+        if (!loaded || revision !== stemLoadRevisionRef.current) return;
+        const engine = getMultitrackEngine();
+        engine.setMasterVolume(stemsMasterVolume);
+        for (const ch of next) {
+          engine.setStemMix(ch.stem.stemId, { volume: ch.volume, muted: ch.muted, solo: ch.solo });
+        }
+      } else {
+        clearMultitrack();
+      }
+
+      stemChannelsRef.current = next;
+      setStemChannels(next);
+      setHasLocalStems(next.length > 0);
+      if (typeof window !== "undefined") {
+        window.dispatchEvent(new CustomEvent("onpraise-offline-data"));
+      }
+    },
+    [
+      activeStemSongId,
+      clearMultitrack,
+      editingSongId,
+      getMultitrackEngine,
+      initAudioContext,
+      loadMultitrack,
+      realUserId,
+      stemsMasterVolume,
+    ],
+  );
+
+  useEffect(() => {
+    const revision = ++stemLoadRevisionRef.current;
+    clearMultitrack();
+    stemChannelsRef.current = [];
+    hiddenFolderFilesRef.current.clear();
+
+    const initStemsForSong = async () => {
+      setStemsBusy(true);
+      setStemsError(null);
+      setStemsStatus(null);
+      setStemChannels([]);
+      setHasLocalStems(false);
+      if (!realUserId || !activeStemSongId) {
+        setStemsBusy(false);
+        return;
+      }
+      try {
+        const supported = isDirectoryHandlePickerSupported();
+        const saved = supported ? await getSavedAudioFolderHandle(realUserId) : null;
+        if (revision !== stemLoadRevisionRef.current) return;
+        const fallbackName = getLinkedFallbackFolderName(realUserId);
+        let handle: AudioDirectoryHandle | null = null;
+        if (saved) {
+          setFolderName(saved.folderName);
+          if ((await saved.handle.queryPermission({ mode: "read" })) === "granted") {
+            handle = saved.handle;
+          }
+        } else if (fallbackName) {
+          setFolderName(fallbackName);
+        }
+        if (revision !== stemLoadRevisionRef.current) return;
+        savedFolderHandleRef.current = saved?.handle ?? null;
+        stemFolderHandleRef.current = handle;
+        setFolderState(
+          saved
+            ? handle
+              ? "ready"
+              : "reconnect"
+            : fallbackName
+              ? "ready"
+              : "unlinked",
+        );
+        await reloadEditorStems(handle, revision);
+      } catch (err) {
+        if (revision === stemLoadRevisionRef.current) {
+          setStemsError(err instanceof Error ? err.message : "Could not load local stems.");
+        }
+      } finally {
+        if (revision === stemLoadRevisionRef.current) setStemsBusy(false);
+      }
+    };
+
+    void initStemsForSong();
+    return () => {
+      stemLoadRevisionRef.current += 1;
+      cancelMultitrackLoad();
+    };
+  }, [activeStemSongId, cancelMultitrackLoad, clearMultitrack, realUserId, reloadEditorStems]);
+
+  const handleLinkOrReconnectStemsFolder = async () => {
+    if (!realUserId) {
+      setStemsError("Sign in first to link your stems folder.");
+      return;
+    }
+    if (!isDirectoryHandlePickerSupported()) {
+      folderFallbackInputRef.current?.click();
+      return;
+    }
+    const revision = ++stemLoadRevisionRef.current;
+    cancelMultitrackLoad();
+    setStemsBusy(true);
+    setStemsError(null);
+    setStemsStatus(null);
+    try {
+      let saved = null;
+      if (folderState === "reconnect" && savedFolderHandleRef.current) {
+        saved = { handle: savedFolderHandleRef.current, folderName: folderName || savedFolderHandleRef.current.name };
+      } else {
+        try {
+          saved = await pickAndSaveRootAudioFolder(realUserId);
+        } catch (err) {
+          if (err instanceof DOMException && err.name === "AbortError") {
+            return;
+          }
+          if (err instanceof DOMException && err.name === "SecurityError") {
+            folderFallbackInputRef.current?.click();
+            return;
+          }
+          throw err;
+        }
+      }
+      const handle = saved.handle;
+      if (!(await verifyFolderPermission(handle))) throw new Error("Folder permission was not granted.");
+      if (revision !== stemLoadRevisionRef.current) return;
+      stemFolderHandleRef.current = handle;
+      savedFolderHandleRef.current = handle;
+      setFolderName(saved.folderName);
+      setFolderState("ready");
+      setStemsStatus(`Scanning "${saved.folderName}" & mounting stems...`);
+      const { matchedSongCount } = await preloadLibraryStemsFromDirectoryHandle(
+        realUserId,
+        handle,
+        { id: activeStemSongId, title: formTitleRef.current },
+      );
+      if (revision !== stemLoadRevisionRef.current) return;
+      await reloadEditorStems(handle, revision);
+      setAudioSource("local");
+      setStemsStatus(
+        `Folder Linked ("${saved.folderName}") — ${matchedSongCount} song${matchedSongCount === 1 ? "" : "s"} indexed.`,
+      );
+    } catch (err) {
+      if (revision === stemLoadRevisionRef.current) {
+        setStemsError(err instanceof Error ? err.message : "Could not link folder.");
+      }
+    } finally {
+      if (revision === stemLoadRevisionRef.current) setStemsBusy(false);
+    }
+  };
+
+  const handleFallbackFolderSelected = async (files: File[]) => {
+    if (!files.length) return;
+    if (!realUserId) {
+      setStemsError("Sign in first to link a stems folder.");
+      return;
+    }
+    const pickedFolderName = files[0]?.webkitRelativePath?.split(/[\\/]/)[0] || "Stems";
+    const revision = ++stemLoadRevisionRef.current;
+    cancelMultitrackLoad();
+    setStemsBusy(true);
+    setStemsError(null);
+    setStemsStatus(`Scanning "${pickedFolderName}" & preloading stems...`);
+    try {
+      saveLinkedFallbackFolderName(realUserId, pickedFolderName);
+      setFolderName(pickedFolderName);
+      setFolderState("ready");
+      const { matchedSongCount } = await preloadLibraryStemsFromFileList(
+        realUserId,
+        files,
+        { id: activeStemSongId, title: formTitleRef.current },
+      );
+      if (revision !== stemLoadRevisionRef.current) return;
+      await reloadEditorStems(stemFolderHandleRef.current, revision);
+      setAudioSource("local");
+      setStemsStatus(
+        `Folder Linked ("${pickedFolderName}") — ${matchedSongCount} song${matchedSongCount === 1 ? "" : "s"} indexed.`,
+      );
+    } catch (err) {
+      if (revision === stemLoadRevisionRef.current) {
+        setStemsError(err instanceof Error ? err.message : "Could not scan selected folder.");
+      }
+    } finally {
+      if (revision === stemLoadRevisionRef.current) setStemsBusy(false);
+    }
+  };
+
+  const ingestAudioFilesForSong = async (files: File[]) => {
+    if (!files.length || !realUserId || !activeStemSongId) return;
+    const revision = ++stemLoadRevisionRef.current;
+    cancelMultitrackLoad();
+    setStemsBusy(true);
+    setStemsError(null);
+    try {
+      for (const file of files) {
+        if (isZipFile(file)) {
+          const extracted = await extractAudioFilesFromZip(file);
+          for (const item of extracted) {
+            const stemId = crypto.randomUUID();
+            await saveSongAudioStem({
+              key: `${realUserId}:${activeStemSongId}:${stemId}`,
+              ownerId: realUserId,
+              songId: activeStemSongId,
+              stemId,
+              label: item.name,
+              role: inferStemRole(item.name),
+              fileName: item.name,
+              mimeType: item.type || "audio/mpeg",
+              blob: item,
+              updatedAt: new Date().toISOString(),
+            });
+          }
+        } else {
+          const stemId = crypto.randomUUID();
+          await saveSongAudioStem({
+            key: `${realUserId}:${activeStemSongId}:${stemId}`,
+            ownerId: realUserId,
+            songId: activeStemSongId,
+            stemId,
+            label: file.name,
+            role: inferStemRole(file.name),
+            fileName: file.name,
+            mimeType: file.type,
+            blob: file,
+            updatedAt: new Date().toISOString(),
+          });
+        }
+      }
+      if (revision === stemLoadRevisionRef.current) {
+        await reloadEditorStems(stemFolderHandleRef.current, revision);
+        setAudioSource("local");
+      }
+    } catch (err) {
+      if (revision === stemLoadRevisionRef.current) {
+        setStemsError(err instanceof Error ? err.message : "Failed to import audio stems.");
+      }
+    } finally {
+      if (revision === stemLoadRevisionRef.current) setStemsBusy(false);
+    }
+  };
+
+  const handleOpenGoogleDriveStems = async (forceRefresh = false) => {
+    if (!isOnline) {
+      openNoConnectionModal("Google Drive stems");
+      return;
+    }
+    setIsDriveOpen(true);
+    setStemsError(null);
+    setDriveStatus(null);
+    if (!isGoogleDriveConfigured()) {
+      setStemsError(
+        "Google Drive Stems folder is not configured. Set NEXT_PUBLIC_GOOGLE_DRIVE_API_KEY and NEXT_PUBLIC_GOOGLE_DRIVE_STEMS_FOLDER_ID.",
+      );
+      return;
+    }
+    if (!forceRefresh && driveFiles.length > 0) return;
+    setIsListingDrive(true);
+    try {
+      const files = await listPublicDriveStems();
+      setDriveFiles(files);
+    } catch (err) {
+      setStemsError(err instanceof Error ? err.message : "Could not list Google Drive stems.");
+    } finally {
+      setIsListingDrive(false);
+    }
+  };
+
+  const handleDownloadDriveStem = async (file: DriveStemFile) => {
+    if (!realUserId || !activeStemSongId) {
+      setStemsError("Sign in before downloading stems.");
+      return;
+    }
+    setDriveDownloadingId(file.id);
+    setDriveProgress({ loadedBytes: 0, totalBytes: Number(file.size) || null, percent: 0 });
+    setDriveStatus(`Downloading "${file.name}" from Google Drive...`);
+    setStemsError(null);
+    try {
+      const downloaded = await downloadPublicDriveStemFile(file, undefined, setDriveProgress);
+      if (isZipFile(downloaded)) {
+        setDriveStatus(
+          folderState === "ready"
+            ? `Extracting stems & saving ZIP to "${folderName || "linked folder"}"...`
+            : "Extracting stems & saving ZIP to Downloads...",
+        );
+        setDriveProgress({ loadedBytes: downloaded.size, totalBytes: downloaded.size, percent: 100 });
+        const extracted = await extractAudioFilesFromZip(downloaded);
+        const savedTarget = await saveStemsZipToLinkedFolderOrDownloads(
+          realUserId,
+          [downloaded],
+          extracted,
+          formTitleRef.current,
+          formArtistRef.current,
+        );
+        setStemsStatus(
+          savedTarget === "linked-folder"
+            ? `Saved "${file.name}" to linked folder "${folderName || "Stems"}".`
+            : `Saved "${file.name}" to Downloads.`,
+        );
+        await ingestAudioFilesForSong(extracted);
+      } else {
+        await ingestAudioFilesForSong([downloaded]);
+      }
+      setIsDriveOpen(false);
+      setDriveStatus(null);
+    } catch (err) {
+      setStemsError(err instanceof Error ? err.message : "Failed to download from Google Drive.");
+    } finally {
+      setDriveDownloadingId(null);
+      setDriveProgress(null);
+    }
+  };
+
+  useEffect(() => {
+    if (!hasLocalStems && youtubeVideoId) {
+      setAudioSource("youtube");
+    } else if (hasLocalStems) {
+      setAudioSource("local");
+    }
+  }, [hasLocalStems, youtubeVideoId]);
+
+  useEffect(() => {
+    try {
+      const engine = getMultitrackEngine();
+      if (engine.isMasterMuted !== isStemMasterMuted) {
+        engine.toggleMasterMute();
+      }
+    } catch {}
+  }, [getMultitrackEngine, isStemMasterMuted]);
+
+  const stemMixes = multitrack.mixes;
+  const updateStemSlotMix = useCallback(
+    (slot: string, mode: "vol" | "mute" | "solo", value?: number) => {
+      const items = stemMixes.map((mix) => ({
+        ...mix,
+        role: stemChannelsRef.current.find((c) => c.stem.stemId === mix.id)?.stem.role ?? inferStemRole(mix.id),
+      }));
+      const grouped = groupStemSlots(items);
+      const targets = grouped[slot as keyof typeof grouped] || [];
+      if (targets.length === 0) return;
+      const engine = getMultitrackEngine();
+      for (const stem of targets) {
+        if (mode === "vol" && typeof value === "number") {
+          engine.setStemMix(stem.id, { volume: Math.max(0, Math.min(1, value)) });
+        } else if (mode === "mute") {
+          engine.toggleStemMute(stem.id);
+        } else if (mode === "solo") {
+          engine.toggleStemSolo(stem.id);
+        }
+      }
+    },
+    [getMultitrackEngine, stemMixes],
+  );
 
   useEffect(() => {
     if (typeof window === "undefined") return;
@@ -2126,9 +2634,94 @@ function formatTimeWithMs(seconds: number) {
     return () => window.removeEventListener("keydown", handleNashvilleNumberKeyInjections);
   }, [chordMode, chordTargetCoordinate, getSectionEffectiveKey]);
 
-  // ✅ Bulletproof Play/Pause toggle that strictly waits for the player to be ready
+  const seekActiveAudio = useCallback(
+    (seconds: number) => {
+      const clamped = Math.max(0, seconds);
+      setYtCurrentTime(clamped);
+      resetMetronomeAnchorForSeek(clamped);
+      if (audioSourceRef.current === "local" && hasLocalStems) {
+        try {
+          getMultitrackEngine().seek(clamped);
+        } catch {}
+        return;
+      }
+      if (ytPlayerRef.current && isYtPlayerReadyRef.current && typeof ytPlayerRef.current.seekTo === "function") {
+        ytPlayerRef.current.seekTo(clamped, true);
+        if (!ytPlaying && typeof ytPlayerRef.current.pauseVideo === "function") {
+          ytPlayerRef.current.pauseVideo();
+        }
+      }
+    },
+    [getMultitrackEngine, hasLocalStems, resetMetronomeAnchorForSeek, ytPlaying],
+  );
+
+  const switchAudioSource = useCallback(
+    (nextSource: "local" | "youtube") => {
+      if (nextSource === audioSourceRef.current) return;
+      const resumeTime = ytCurrentTime;
+      ytAudioAnchorRef.current = null;
+      nextClickIndexRef.current = null;
+      cancelFutureAudio();
+      try {
+        getMultitrackEngine().pause();
+      } catch {}
+      if (ytPlayerRef.current && typeof ytPlayerRef.current.pauseVideo === "function") {
+        try {
+          ytPlayerRef.current.pauseVideo();
+        } catch {}
+      }
+      setYtPlaying(false);
+      setAudioSource(nextSource);
+      if (nextSource === "local" && hasLocalStems) {
+        try {
+          const engine = getMultitrackEngine();
+          setYtDuration(engine.durationSeconds);
+          engine.seek(Math.min(resumeTime, engine.durationSeconds || resumeTime));
+        } catch {}
+      } else if (nextSource === "youtube" && ytPlayerRef.current && isYtPlayerReadyRef.current) {
+        try {
+          const dur = ytPlayerRef.current.getDuration?.() || 0;
+          if (dur > 0) setYtDuration(dur);
+          ytPlayerRef.current.seekTo?.(resumeTime, true);
+          ytPlayerRef.current.pauseVideo?.();
+        } catch {}
+      }
+    },
+    [cancelFutureAudio, getMultitrackEngine, hasLocalStems, ytCurrentTime],
+  );
+
+  // ✅ Bulletproof Play/Pause toggle supporting both Local Stems and YouTube Backing
   const handleTogglePlayback = () => {
     initAudioContext();
+    if (audioSourceRef.current === "local" && hasLocalStems) {
+      try {
+        const engine = getMultitrackEngine();
+        if (ytPlaying || engine.isPlaying) {
+          ytAudioAnchorRef.current = null;
+          nextClickIndexRef.current = null;
+          cancelFutureAudio();
+          engine.pause();
+          setYtPlaying(false);
+        } else {
+          const startPos = engine.currentTimeSeconds >= Math.max(0, engine.durationSeconds - 0.1) ? 0 : ytCurrentTime;
+          engine.play(startPos);
+          setYtDuration(engine.durationSeconds);
+          const ctx = getAudioContext();
+          if (ctx) {
+            ytAudioAnchorRef.current = {
+              audioTime: ctx.currentTime,
+              youtubeTime: startPos,
+              lastObservedYtTime: startPos,
+            };
+          }
+          setYtPlaying(true);
+        }
+      } catch (err) {
+        console.error("Stem playback error:", err);
+      }
+      return;
+    }
+
     if (!ytPlayerRef.current || !isYtPlayerReadyRef.current) return;
     
     const playerState = typeof ytPlayerRef.current.getPlayerState === "function" 
@@ -2187,7 +2780,7 @@ function formatTimeWithMs(seconds: number) {
         return;
       }
 
-      if (!ytPlayerRef.current) return;
+      if (!ytPlayerRef.current && !(audioSourceRef.current === "local" && hasLocalStems)) return;
 
       // Spacebar: Play / Pause
       if (e.code === "Space" || e.key === " ") {
@@ -2199,42 +2792,28 @@ function formatTimeWithMs(seconds: number) {
       // Left Arrow: Seek -5s
       if (e.key === "ArrowLeft") {
         e.preventDefault();
-        const cur = typeof ytPlayerRef.current.getCurrentTime === "function" ? ytPlayerRef.current.getCurrentTime() : ytCurrentTime;
-        const newT = Math.max(0, cur - 5);
-        ytPlayerRef.current.seekTo(newT, true);
-        setYtCurrentTime(newT);
+        seekActiveAudio(Math.max(0, ytCurrentTime - 5));
         return;
       }
 
       // Right Arrow: Seek +5s
       if (e.key === "ArrowRight") {
         e.preventDefault();
-        const cur = typeof ytPlayerRef.current.getCurrentTime === "function" ? ytPlayerRef.current.getCurrentTime() : ytCurrentTime;
-        const maxD = typeof ytPlayerRef.current.getDuration === "function" ? ytPlayerRef.current.getDuration() : (ytDuration || 9999);
-        const newT = Math.min(maxD, cur + 5);
-        ytPlayerRef.current.seekTo(newT, true);
-        setYtCurrentTime(newT);
+        seekActiveAudio(Math.min(ytDuration || 9999, ytCurrentTime + 5));
         return;
       }
 
       // J: Seek -10s
       if (e.key === "j" || e.key === "J") {
         e.preventDefault();
-        const cur = typeof ytPlayerRef.current.getCurrentTime === "function" ? ytPlayerRef.current.getCurrentTime() : ytCurrentTime;
-        const newT = Math.max(0, cur - 10);
-        ytPlayerRef.current.seekTo(newT, true);
-        setYtCurrentTime(newT);
+        seekActiveAudio(Math.max(0, ytCurrentTime - 10));
         return;
       }
 
       // L: Seek +10s
       if (e.key === "l" || e.key === "L") {
         e.preventDefault();
-        const cur = typeof ytPlayerRef.current.getCurrentTime === "function" ? ytPlayerRef.current.getCurrentTime() : ytCurrentTime;
-        const maxD = typeof ytPlayerRef.current.getDuration === "function" ? ytPlayerRef.current.getDuration() : (ytDuration || 9999);
-        const newT = Math.min(maxD, cur + 10);
-        ytPlayerRef.current.seekTo(newT, true);
-        setYtCurrentTime(newT);
+        seekActiveAudio(Math.min(ytDuration || 9999, ytCurrentTime + 10));
         return;
       }
     };
@@ -3449,6 +4028,26 @@ function formatTimeWithMs(seconds: number) {
       }
       finalSongId = savedSongId;
 
+      // Migrate any stems staged under a temporary draft ID to the persisted song ID
+      if (isNewSong && realUserId && activeStemSongId !== finalSongId) {
+        try {
+          const stagedStems = await getSongAudioStems(realUserId, activeStemSongId);
+          for (const stem of stagedStems) {
+            await saveSongAudioStem({
+              ...stem,
+              key: `${realUserId}:${finalSongId}:${stem.stemId}`,
+              songId: finalSongId,
+            });
+            await removeSongAudioStem(realUserId, activeStemSongId, stem.stemId);
+          }
+          if (typeof window !== "undefined") {
+            window.dispatchEvent(new CustomEvent("onpraise-offline-data"));
+          }
+        } catch (migrationErr) {
+          console.warn("Could not migrate staged stems to saved song ID:", migrationErr);
+        }
+      }
+
       setSongApprovalStatus("pending");
       setHasUnsavedChanges(false);
       setSaveStatus("success");
@@ -3540,55 +4139,98 @@ function formatTimeWithMs(seconds: number) {
 
   useEffect(() => {
     const updateScrubber = () => {
-      if (ytPlayerRef.current && typeof ytPlayerRef.current.getCurrentTime === "function" && !isTimelineScrubbingRef.current) {
-        const playerState = typeof ytPlayerRef.current.getPlayerState === "function"
-          ? ytPlayerRef.current.getPlayerState()
-          : -1;
-        if (playerState === 1) {
-          const rawYtTime = ytPlayerRef.current.getCurrentTime();
-          const pendingSeek = midiScrubSeekRef.current;
-          if (pendingSeek && performance.now() - pendingSeek.timestamp < 350 && Math.abs(rawYtTime - pendingSeek.time) > 0.1) {
-            ytTimeTrackerRef.current = requestAnimationFrame(updateScrubber);
-            return;
-          }
+      const isLocalMode = audioSourceRef.current === "local" && hasLocalStems;
+      let stemEngine: ReturnType<typeof getMultitrackEngine> | null = null;
+      if (isLocalMode) {
+        try {
+          stemEngine = getMultitrackEngine();
+        } catch {}
+      }
 
+      const isActiveSourcePlaying = isLocalMode
+        ? Boolean(stemEngine?.isPlaying)
+        : Boolean(
+            ytPlayerRef.current &&
+              typeof ytPlayerRef.current.getCurrentTime === "function" &&
+              (typeof ytPlayerRef.current.getPlayerState === "function"
+                ? ytPlayerRef.current.getPlayerState()
+                : -1) === 1,
+          );
+
+      if (!isTimelineScrubbingRef.current && (isLocalMode ? Boolean(stemEngine) : Boolean(ytPlayerRef.current))) {
+        if (isActiveSourcePlaying) {
           const audioCtx = getAudioContext();
-          let currentTime = rawYtTime;
+          let currentTime = 0;
 
-          if (audioCtx && audioCtx.state === "running") {
-            let anchor = ytAudioAnchorRef.current;
-            if (!anchor) {
-              anchor = {
-                audioTime: audioCtx.currentTime,
-                youtubeTime: rawYtTime,
-                lastObservedYtTime: rawYtTime === 0 ? -1 : rawYtTime,
-              };
-              ytAudioAnchorRef.current = anchor;
-              nextClickIndexRef.current = null;
-            } else if (rawYtTime === 0 && anchor.lastObservedYtTime <= 0) {
-              // ⏱️ SURGICAL FIX: Prevent metronome from advancing while the YouTube decoder is locked at 0.000s startup latency
-              anchor.audioTime = audioCtx.currentTime;
-              anchor.youtubeTime = 0;
-            } else if (Math.abs(rawYtTime - anchor.lastObservedYtTime) > 0.0005) {
-              anchor.lastObservedYtTime = rawYtTime;
-              const predictedYtTime = anchor.youtubeTime + (audioCtx.currentTime - anchor.audioTime);
-              const drift = rawYtTime - predictedYtTime;
-              if (Math.abs(drift) > 0.12) {
-                anchor.youtubeTime = rawYtTime;
-                anchor.audioTime = audioCtx.currentTime;
-                cancelFutureAudio();
-                nextClickIndexRef.current = null;
-              } else {
-                anchor.youtubeTime += drift * 0.15;
-              }
+          if (isLocalMode && stemEngine) {
+            currentTime = stemEngine.currentTimeSeconds;
+            if (stemEngine.durationSeconds > 0 && ytDuration !== stemEngine.durationSeconds) {
+              setYtDuration(stemEngine.durationSeconds);
             }
-            currentTime = Math.max(0, anchor.youtubeTime + (audioCtx.currentTime - anchor.audioTime));
+            if (audioCtx && audioCtx.state === "running") {
+              ytAudioAnchorRef.current = {
+                audioTime: audioCtx.currentTime,
+                youtubeTime: currentTime,
+                lastObservedYtTime: currentTime,
+              };
+            }
+            if (stemEngine.durationSeconds > 0 && currentTime >= stemEngine.durationSeconds - 0.02) {
+              stemEngine.pause();
+              setYtPlaying(false);
+              setYtCurrentTime(0);
+              stemEngine.seek(0);
+              ytTimeTrackerRef.current = requestAnimationFrame(updateScrubber);
+              return;
+            }
+          } else if (ytPlayerRef.current) {
+            const rawYtTime = ytPlayerRef.current.getCurrentTime();
+            const pendingSeek = midiScrubSeekRef.current;
+            if (pendingSeek && performance.now() - pendingSeek.timestamp < 350 && Math.abs(rawYtTime - pendingSeek.time) > 0.1) {
+              ytTimeTrackerRef.current = requestAnimationFrame(updateScrubber);
+              return;
+            }
+
+            currentTime = rawYtTime;
+
+            if (audioCtx && audioCtx.state === "running") {
+              let anchor = ytAudioAnchorRef.current;
+              if (!anchor) {
+                anchor = {
+                  audioTime: audioCtx.currentTime,
+                  youtubeTime: rawYtTime,
+                  lastObservedYtTime: rawYtTime === 0 ? -1 : rawYtTime,
+                };
+                ytAudioAnchorRef.current = anchor;
+                nextClickIndexRef.current = null;
+              } else if (rawYtTime === 0 && anchor.lastObservedYtTime <= 0) {
+                // ⏱️ SURGICAL FIX: Prevent metronome from advancing while the YouTube decoder is locked at 0.000s startup latency
+                anchor.audioTime = audioCtx.currentTime;
+                anchor.youtubeTime = 0;
+              } else if (Math.abs(rawYtTime - anchor.lastObservedYtTime) > 0.0005) {
+                anchor.lastObservedYtTime = rawYtTime;
+                const predictedYtTime = anchor.youtubeTime + (audioCtx.currentTime - anchor.audioTime);
+                const drift = rawYtTime - predictedYtTime;
+                if (Math.abs(drift) > 0.12) {
+                  anchor.youtubeTime = rawYtTime;
+                  anchor.audioTime = audioCtx.currentTime;
+                  cancelFutureAudio();
+                  nextClickIndexRef.current = null;
+                } else {
+                  anchor.youtubeTime += drift * 0.15;
+                }
+              }
+              currentTime = Math.max(0, anchor.youtubeTime + (audioCtx.currentTime - anchor.audioTime));
+            }
           }
 
           setYtCurrentTime(currentTime);
           const loopChapter = timelineChapters.find((chapter) => chapter.id === midiLoopSectionId);
           if (loopChapter && currentTime >= loopChapter.end) {
-            ytPlayerRef.current.seekTo(loopChapter.start, true);
+            if (isLocalMode && stemEngine) {
+              stemEngine.seek(loopChapter.start);
+            } else if (ytPlayerRef.current) {
+              ytPlayerRef.current.seekTo(loopChapter.start, true);
+            }
             setYtCurrentTime(loopChapter.start);
             resetMetronomeAnchorForSeek(loopChapter.start);
             ytTimeTrackerRef.current = requestAnimationFrame(updateScrubber);
@@ -3687,7 +4329,7 @@ function formatTimeWithMs(seconds: number) {
     return () => {
       if (ytTimeTrackerRef.current) cancelAnimationFrame(ytTimeTrackerRef.current);
     };
-  }, [cancelFutureAudio, formTempo, formYoutubeSyncOffset, getAudioContext, metronomePattern, metronomeSpeed, midiClickVolume, midiLoopSectionId, playZeroLatencyAudio, resetMetronomeAnchorForSeek, timelineChapters, timelineMeterDenominator, timelineMeterNumerator]);
+  }, [cancelFutureAudio, formTempo, formYoutubeSyncOffset, getAudioContext, getMultitrackEngine, hasLocalStems, metronomePattern, metronomeSpeed, midiClickVolume, midiLoopSectionId, playZeroLatencyAudio, resetMetronomeAnchorForSeek, timelineChapters, timelineMeterDenominator, timelineMeterNumerator, ytDuration]);
   const currentTimelineChapter = timelineChapters.find(
     (chapter) => ytCurrentTime >= chapter.start && ytCurrentTime < chapter.end,
   );
@@ -3772,6 +4414,14 @@ function formatTimeWithMs(seconds: number) {
     setYtCurrentTime(seekTime);
     resetMetronomeAnchorForSeek(seekTime);
     initAudioContext();
+
+    if (audioSourceRef.current === "local" && hasLocalStems) {
+      try {
+        getMultitrackEngine().seek(seekTime);
+      } catch {}
+      setIsTimelineChaptersOpen(false);
+      return;
+    }
     
     if (ytPlayerRef.current && isYtPlayerReadyRef.current && typeof ytPlayerRef.current.seekTo === "function") {
       ytPlayerRef.current.seekTo(seekTime, true);
@@ -3786,7 +4436,7 @@ function formatTimeWithMs(seconds: number) {
       }, 50);
     }
     setIsTimelineChaptersOpen(false);
-  }, [ytDuration, initAudioContext, ytPlaying]);
+  }, [ytDuration, initAudioContext, hasLocalStems, getMultitrackEngine, resetMetronomeAnchorForSeek, ytPlaying]);
 
   const navigateToMidiLine = useCallback((direction: "previous" | "next", currentTime: number) => {
     let selectedIndex = -1;
@@ -4569,7 +5219,7 @@ function formatTimeWithMs(seconds: number) {
 
       {/* FULL-BLEED WORKSPACE CANVAS */}
       <div 
-        className={`flex-1 min-w-0 overflow-y-auto p-4 md:p-8 custom-scrollbar space-y-3 w-full ${youtubeVideoId ? 'pb-40 md:pb-24' : 'pb-24 md:pb-12'}`}
+        className={`flex-1 min-w-0 overflow-y-auto p-4 md:p-8 custom-scrollbar space-y-3 w-full ${(youtubeVideoId || hasLocalStems) ? 'pb-40 md:pb-24' : 'pb-24 md:pb-12'}`}
         onScroll={handleCanvasScroll}
       >
         {editorActiveTab === "details" && (
@@ -4781,6 +5431,279 @@ function formatTimeWithMs(seconds: number) {
                       {youtubeDuplicateCheck.message} You can retry by leaving the URL field again.
                     </p>
                   )}
+
+                  {/* MULTITRACK STEMS & AUDIO PREVIEW SOURCE SWITCHER (Mirrors md-live) */}
+                  <div className="pt-3 border-t border-outline-variant/25 space-y-3">
+                    <div className="flex items-center gap-1 bg-surface-container p-1 rounded-2xl border border-outline-variant/30">
+                      <button
+                        type="button"
+                        onClick={() => switchAudioSource("local")}
+                        className={`flex-1 py-2.5 px-3 rounded-xl text-[10px] font-black uppercase tracking-wider cursor-pointer transition-all ${
+                          audioSource === "local"
+                            ? "bg-[#2563eb] text-white shadow-[0_0_16px_rgba(37,99,235,0.4)]"
+                            : "text-on-surface-variant hover:text-on-surface"
+                        }`}
+                      >
+                        Local / Stems ({stemChannels.length})
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          isOnline ? switchAudioSource("youtube") : openNoConnectionModal("YouTube playback")
+                        }
+                        className={`flex-1 py-2.5 px-3 rounded-xl text-[10px] font-black uppercase tracking-wider cursor-pointer transition-all ${
+                          audioSource === "youtube"
+                            ? "bg-[#2563eb] text-white shadow-[0_0_16px_rgba(37,99,235,0.4)]"
+                            : "text-on-surface-variant hover:text-on-surface"
+                        }`}
+                      >
+                        YouTube Backing
+                      </button>
+                    </div>
+
+                    {/* Hidden File & Fallback Folder Inputs */}
+                    <input
+                      ref={folderFallbackInputRef}
+                      type="file"
+                      multiple
+                      // @ts-expect-error webkitdirectory is supported on Safari/Chromium mobile & desktop pickers
+                      webkitdirectory=""
+                      directory=""
+                      className="hidden"
+                      onChange={(e) => {
+                        const files = Array.from(e.currentTarget.files || []);
+                        e.currentTarget.value = "";
+                        void handleFallbackFolderSelected(files);
+                      }}
+                    />
+
+                    <input
+                      ref={stemFileInputRef}
+                      type="file"
+                      accept="audio/*,.zip,application/zip"
+                      multiple
+                      className="hidden"
+                      onChange={(e) => {
+                        const files = Array.from(e.currentTarget.files || []);
+                        e.currentTarget.value = "";
+                        void ingestAudioFilesForSong(files);
+                      }}
+                    />
+
+                    {/* Stems / ZIP + Linked Folder + Google Drive Action Buttons */}
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        disabled={stemsBusy || !realUserId}
+                        onClick={() => {
+                          if (folderState !== "ready") {
+                            void handleLinkOrReconnectStemsFolder();
+                          } else {
+                            stemFileInputRef.current?.click();
+                          }
+                        }}
+                        title={
+                          folderState === "ready"
+                            ? `Linked folder: ${folderName || "Stems"} — click to import Stems or ZIP files`
+                            : "Link your local Stems / ZIP folder first"
+                        }
+                        className={`px-3.5 py-2.5 rounded-2xl border text-[10px] font-black uppercase tracking-wider flex items-center gap-2 cursor-pointer transition-all active:scale-95 disabled:opacity-40 ${
+                          folderState === "ready"
+                            ? "bg-emerald-500/15 hover:bg-emerald-500/25 border-emerald-400/45 text-emerald-400"
+                            : "bg-surface-container-high hover:bg-surface-bright border-outline-variant/30 text-primary"
+                        }`}
+                      >
+                        <span className="material-symbols-outlined !text-[17px]">
+                          {folderState === "ready" ? "upload_file" : "folder_open"}
+                        </span>
+                        <span>
+                          {folderState === "reconnect"
+                            ? "Reconnect Stems / ZIP Folder"
+                            : folderState === "ready"
+                              ? "Stems / ZIP"
+                              : "Link Stems / ZIP Folder"}
+                        </span>
+                      </button>
+
+                      {folderState === "ready" && (
+                        <button
+                          type="button"
+                          disabled={stemsBusy || !realUserId}
+                          onClick={() => void handleLinkOrReconnectStemsFolder()}
+                          title={`Linked folder: ${folderName || "Stems"} — click to change folder`}
+                          className="px-3.5 py-2.5 rounded-2xl bg-surface-container-high hover:bg-surface-bright border border-outline-variant/30 text-[10px] font-black uppercase tracking-wider text-on-surface flex items-center gap-2 cursor-pointer transition-all active:scale-95 disabled:opacity-40"
+                        >
+                          <span className="material-symbols-outlined !text-[17px] text-emerald-400">folder</span>
+                          <span className="max-w-[140px] truncate">{folderName || "Stems"}</span>
+                        </button>
+                      )}
+
+                      <button
+                        type="button"
+                        disabled={stemsBusy}
+                        onClick={() => void handleOpenGoogleDriveStems(false)}
+                        className="px-4 py-2.5 rounded-2xl bg-[#1e2942] hover:bg-[#253556] border border-[#3b82f6]/30 text-[10px] font-black uppercase tracking-wider text-white flex items-center gap-2 cursor-pointer transition-all active:scale-95 disabled:opacity-40"
+                      >
+                        <span className="material-symbols-outlined !text-[17px] text-[#7bd0ff]">cloud_download</span>
+                        <span>Google Drive</span>
+                      </button>
+                    </div>
+
+                    {stemsBusy && (
+                      <div className="text-xs font-bold text-primary bg-surface-container px-3 py-2 rounded-xl border border-primary/25">
+                        Loading and decoding multitrack stems...
+                      </div>
+                    )}
+                    {stemsStatus && !stemsError && (
+                      <div className="text-xs font-bold text-emerald-400 bg-emerald-500/10 px-3 py-2 rounded-xl border border-emerald-400/25">
+                        {stemsStatus}
+                      </div>
+                    )}
+                    {stemsError && (
+                      <div className="text-xs font-bold text-error bg-error/10 px-3 py-2 rounded-xl border border-error/30">
+                        {stemsError}
+                      </div>
+                    )}
+
+                    {/* Loaded Stems Mixer & Role Assignment */}
+                    {stemChannels.length > 0 && (
+                      <div className="rounded-2xl border border-outline-variant/30 bg-surface-container p-3 space-y-3">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-[10px] font-black uppercase tracking-widest text-on-surface">
+                            Loaded Stems ({stemChannels.length})
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              switchAudioSource("local");
+                              handleTogglePlayback();
+                            }}
+                            className="px-3 py-1 rounded-lg bg-[#2563eb] hover:bg-blue-500 text-white text-[10px] font-black uppercase tracking-wider flex items-center gap-1 cursor-pointer active:scale-95"
+                          >
+                            <span className="material-symbols-outlined !text-[14px]">
+                              {audioSource === "local" && ytPlaying ? "pause" : "play_arrow"}
+                            </span>
+                            <span>{audioSource === "local" && ytPlaying ? "Pause Stems" : "Preview Stems"}</span>
+                          </button>
+                        </div>
+
+                        {/* Compact Stem Slot Mixer */}
+                        <div className="grid grid-cols-3 sm:grid-cols-6 gap-2">
+                          {STEM_MIDI_ACTION_GROUPS.map((group) => {
+                            const items = stemMixes.map((mix) => ({
+                              ...mix,
+                              role:
+                                stemChannels.find((c) => c.stem.stemId === mix.id)?.stem.role ??
+                                inferStemRole(mix.id),
+                            }));
+                            const grouped = groupStemSlots(items);
+                            const slotStems = grouped[group.slot];
+                            const first = slotStems[0];
+                            const vol = first ? first.volume : 1;
+                            const muted = Boolean(first?.muted);
+                            const solo = Boolean(first?.solo);
+                            const hasSlotStems = slotStems.length > 0;
+
+                            return (
+                              <div
+                                key={group.slot}
+                                className={`bg-surface-container-low border rounded-xl p-2 flex flex-col items-center gap-1.5 ${
+                                  hasSlotStems ? "border-outline-variant/40" : "border-outline-variant/15 opacity-50"
+                                }`}
+                              >
+                                <span className="text-[9px] font-black tracking-wider uppercase text-on-surface truncate max-w-full">
+                                  {group.label}
+                                </span>
+                                <span className="text-[9px] font-mono font-bold text-on-surface-variant tabular-nums">
+                                  {hasSlotStems ? `${Math.round(vol * 100)}%` : "--"}
+                                </span>
+                                <input
+                                  type="range"
+                                  min="0"
+                                  max="1"
+                                  step="0.02"
+                                  disabled={!hasSlotStems}
+                                  value={vol}
+                                  onChange={(e) => updateStemSlotMix(group.slot, "vol", parseFloat(e.target.value))}
+                                  className="w-full accent-[#2563eb] h-1.5 bg-surface-container-highest rounded-lg cursor-pointer disabled:opacity-40"
+                                />
+                                <div className="flex items-center gap-1 w-full">
+                                  <button
+                                    type="button"
+                                    disabled={!hasSlotStems}
+                                    onClick={() => updateStemSlotMix(group.slot, "mute")}
+                                    className={`flex-1 py-0.5 rounded text-[9px] font-black uppercase cursor-pointer disabled:opacity-40 ${
+                                      muted ? "bg-error text-white" : "bg-surface-container-highest text-on-surface-variant"
+                                    }`}
+                                  >
+                                    M
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={!hasSlotStems}
+                                    onClick={() => updateStemSlotMix(group.slot, "solo")}
+                                    className={`flex-1 py-0.5 rounded text-[9px] font-black uppercase cursor-pointer disabled:opacity-40 ${
+                                      solo ? "bg-amber-400 text-zinc-950" : "bg-surface-container-highest text-on-surface-variant"
+                                    }`}
+                                  >
+                                    S
+                                  </button>
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+
+                        {/* Individual Stem Files List */}
+                        <div className="divide-y divide-outline-variant/20 rounded-xl border border-outline-variant/25 bg-surface-container-low overflow-hidden">
+                          {stemChannels.map((ch) => (
+                            <div key={ch.stem.stemId} className="flex items-center justify-between gap-2 px-3 py-2">
+                              <span className="text-xs font-bold text-on-surface truncate flex-1">{ch.stem.label}</span>
+                              <select
+                                value={ch.stem.role}
+                                onChange={(e) => {
+                                  const nextRole = e.target.value as StemRole;
+                                  const updatedStem = {
+                                    ...ch.stem,
+                                    role: nextRole,
+                                    updatedAt: new Date().toISOString(),
+                                  };
+                                  setStemChannels((prev) =>
+                                    prev.map((item) =>
+                                      item.stem.stemId === ch.stem.stemId ? { ...item, stem: updatedStem } : item,
+                                    ),
+                                  );
+                                  if (!ch.folder) void saveSongAudioStem(updatedStem);
+                                }}
+                                className="bg-surface-container border border-outline-variant/30 rounded-lg px-2 py-1 text-[10px] font-bold text-primary outline-none cursor-pointer"
+                              >
+                                {EDITOR_STEM_ROLE_OPTIONS.map((opt) => (
+                                  <option key={opt.value} value={opt.value}>
+                                    {opt.label}
+                                  </option>
+                                ))}
+                              </select>
+                              <button
+                                type="button"
+                                onClick={async () => {
+                                  hiddenFolderFilesRef.current.add(ch.stem.fileName);
+                                  if (!ch.folder) {
+                                    await removeSongAudioStem(ch.stem.ownerId, ch.stem.songId, ch.stem.stemId);
+                                  }
+                                  const rev = ++stemLoadRevisionRef.current;
+                                  await reloadEditorStems(stemFolderHandleRef.current, rev);
+                                }}
+                                className="w-7 h-7 rounded-lg bg-error/15 text-error hover:bg-error hover:text-white flex items-center justify-center cursor-pointer text-xs font-bold"
+                                title="Remove Stem"
+                              >
+                                ✕
+                              </button>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+                  </div>
 
                 </div>
               </div>
@@ -5314,10 +6237,10 @@ function formatTimeWithMs(seconds: number) {
 
         {editorActiveTab === "track" && (
           <div className="w-full pb-6 animate-in fade-in space-y-4">
-            {!youtubeVideoId ? (
+            {!youtubeVideoId && !hasLocalStems ? (
               <div className="p-8 text-center bg-surface-container-low rounded-2xl border border-outline-variant/30 text-on-surface-variant font-bold shadow-sm">
                 <span className="material-symbols-outlined text-[42px] mb-2 opacity-50">smart_display</span>
-                <p>Please link a YouTube backing track in the Details tab first.</p>
+                <p>Please link a YouTube backing track or load Stems in the Details tab first.</p>
               </div>
             ) : !formTempo ? (
               <div className="p-8 text-center bg-surface-container-low rounded-2xl border border-outline-variant/30 text-on-surface-variant font-bold shadow-sm">
@@ -6779,7 +7702,7 @@ function formatTimeWithMs(seconds: number) {
         />
       )}
       
-      {youtubeVideoId && mounted && (
+      {(youtubeVideoId || hasLocalStems) && mounted && (
         <>
           {/* ========================================= */}
           {/* MOBILE COLLAPSED (Portaled to Sidebar)    */}
@@ -6796,7 +7719,11 @@ function formatTimeWithMs(seconds: number) {
             >
               <div className="flex items-center gap-3 min-w-0 flex-1">
                 <div className="w-10 h-10 rounded-md bg-surface-container flex items-center justify-center shrink-0 overflow-hidden shadow-sm border border-outline-variant/20">
-                  <img src={`https://img.youtube.com/vi/${youtubeVideoId}/default.jpg`} alt="thumbnail" className="w-full h-full object-cover opacity-90" />
+                  {audioSource === "local" || !youtubeVideoId ? (
+                    <span className="material-symbols-outlined text-emerald-400 text-[22px]">graphic_eq</span>
+                  ) : (
+                    <img src={`https://img.youtube.com/vi/${youtubeVideoId}/default.jpg`} alt="thumbnail" className="w-full h-full object-cover opacity-90" />
+                  )}
                 </div>
                 <div className="flex flex-col min-w-0 pr-2 pb-0.5">
                   <h2 className="font-extrabold text-[14px] text-white truncate tracking-tight leading-tight">
@@ -6850,29 +7777,57 @@ function formatTimeWithMs(seconds: number) {
                </div>
 
                <div className="flex flex-col items-center justify-center flex-1 px-8">
-                  <div className="w-full aspect-square rounded-2xl overflow-hidden shadow-2xl mb-8 border border-outline-variant/20 max-w-[320px]">
-                    <img src={`https://img.youtube.com/vi/${youtubeVideoId}/hqdefault.jpg`} alt="cover" className="w-full h-full object-cover opacity-90" />
+                  <div className="w-full aspect-square rounded-2xl overflow-hidden shadow-2xl mb-6 border border-outline-variant/20 max-w-[280px] bg-surface-container flex items-center justify-center">
+                    {audioSource === "local" || !youtubeVideoId ? (
+                      <div className="flex flex-col items-center gap-2 text-emerald-400">
+                        <span className="material-symbols-outlined text-[64px]">graphic_eq</span>
+                        <span className="text-[11px] font-black uppercase tracking-widest">
+                          Multitrack Stems ({stemChannels.length})
+                        </span>
+                      </div>
+                    ) : (
+                      <img src={`https://img.youtube.com/vi/${youtubeVideoId}/hqdefault.jpg`} alt="cover" className="w-full h-full object-cover opacity-90" />
+                    )}
+                  </div>
+
+                  {/* Mobile Expanded Audio Source Switcher */}
+                  <div className="flex items-center gap-1 bg-surface-container-high p-1 rounded-xl border border-outline-variant/30 mb-5 w-full max-w-[300px]">
+                    <button
+                      type="button"
+                      onClick={() => switchAudioSource("local")}
+                      className={`flex-1 py-1.5 rounded-lg text-[10px] font-black uppercase tracking-wider cursor-pointer ${
+                        audioSource === "local" ? "bg-[#2563eb] text-white" : "text-on-surface-variant"
+                      }`}
+                    >
+                      Stems ({stemChannels.length})
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        isOnline ? switchAudioSource("youtube") : openNoConnectionModal("YouTube playback")
+                      }
+                      className={`flex-1 py-1.5 rounded-lg text-[10px] font-black uppercase tracking-wider cursor-pointer ${
+                        audioSource === "youtube" ? "bg-[#2563eb] text-white" : "text-on-surface-variant"
+                      }`}
+                    >
+                      YouTube
+                    </button>
                   </div>
                   
-                  <div className="w-full text-center mb-8">
+                  <div className="w-full text-center mb-6">
                     <h2 className="font-black text-2xl text-white tracking-tight mb-1 truncate">{formTitle || "Unknown Track"}</h2>
                     <p className="font-bold text-sm text-zinc-400 truncate">{formArtist || "Unknown Artist"}</p>
                   </div>
 
-                  {/* RIGHT: Scrubber & Time */}
-                <div className="flex items-center gap-3 w-1/3 justify-end min-w-[200px]">
-                  <span className="text-[10px] font-mono font-bold text-zinc-400 shrink-0 w-8 text-right">{formatTime(ytCurrentTime)}</span>
+                  {/* Scrubber & Time */}
+                <div className="w-full max-w-[320px] mb-6">
                   <input 
                     type="range" 
                     min={0} max={ytDuration || 100} step="0.1"
                     value={ytCurrentTime}
                       onChange={(e) => {
                         const t = parseFloat(e.target.value);
-                        setYtCurrentTime(t);
-                        if (ytPlayerRef.current && typeof ytPlayerRef.current.seekTo === 'function') {
-                           ytPlayerRef.current.seekTo(t, true);
-                           if (!ytPlaying) ytPlayerRef.current.pauseVideo();
-                        }
+                        seekActiveAudio(t);
                       }}
                       className="w-full h-1.5 bg-zinc-700 rounded-full appearance-none outline-none cursor-pointer [&::-webkit-slider-thumb]:appearance-none [&::-webkit-slider-thumb]:w-4 [&::-webkit-slider-thumb]:h-4 [&::-webkit-slider-thumb]:bg-white [&::-webkit-slider-thumb]:rounded-full hover:[&::-webkit-slider-thumb]:scale-125 transition-all mb-2"
                     />
@@ -6883,19 +7838,19 @@ function formatTimeWithMs(seconds: number) {
                   </div>
 
                   <div className="flex items-center justify-center gap-4 sm:gap-6 mb-4 w-full px-4">
-                    <button type="button" className="w-12 h-12 rounded-full flex items-center justify-center text-zinc-400 hover:text-white transition-colors cursor-pointer active:scale-90" onClick={(e) => { e.stopPropagation(); if (ytPlayerRef.current) { const t = Math.max(0, ytCurrentTime - 10); setYtCurrentTime(t); ytPlayerRef.current.seekTo(t, true); } }}>
+                    <button type="button" className="w-12 h-12 rounded-full flex items-center justify-center text-zinc-400 hover:text-white transition-colors cursor-pointer active:scale-90" onClick={(e) => { e.stopPropagation(); seekActiveAudio(Math.max(0, ytCurrentTime - 10)); }}>
                       <span className="material-symbols-outlined text-[28px]">replay_10</span>
                     </button>
-                    <button type="button" className="w-12 h-12 rounded-full flex items-center justify-center text-zinc-400 hover:text-white transition-colors cursor-pointer active:scale-90" onClick={(e) => { e.stopPropagation(); if (ytPlayerRef.current) { const t = Math.max(0, ytCurrentTime - 5); setYtCurrentTime(t); ytPlayerRef.current.seekTo(t, true); } }}>
+                    <button type="button" className="w-12 h-12 rounded-full flex items-center justify-center text-zinc-400 hover:text-white transition-colors cursor-pointer active:scale-90" onClick={(e) => { e.stopPropagation(); seekActiveAudio(Math.max(0, ytCurrentTime - 5)); }}>
                       <span className="material-symbols-outlined text-[28px]">replay_5</span>
                     </button>
-                    <button type="button" className="w-20 h-20 bg-white text-[#18181b] rounded-full flex items-center justify-center shadow-[0_0_40px_rgba(255,255,255,0.15)] active:scale-95 transition-transform cursor-pointer outline-none shrink-0" onClick={(e) => { e.stopPropagation(); handleTogglePlayback(); initAudioContext(); if (!ytPlayerRef.current || typeof ytPlayerRef.current.playVideo !== 'function') return; if (ytPlaying) ytPlayerRef.current.pauseVideo(); else ytPlayerRef.current.playVideo(); }}>
-                      {ytPlaying ? <svg viewBox="0 0 24 24" className="w-10 h-10 fill-white ml-1"><path d="M6 19h4V5H6v14zm8-14v14h4V5h-4z" /></svg> : <svg viewBox="0 0 24 24" className="w-10 h-10 fill-white ml-2"><path d="M8 5v14l11-7z" /></svg>}
+                    <button type="button" className="w-20 h-20 bg-white text-[#18181b] rounded-full flex items-center justify-center shadow-[0_0_40px_rgba(255,255,255,0.15)] active:scale-95 transition-transform cursor-pointer outline-none shrink-0" onClick={(e) => { e.stopPropagation(); handleTogglePlayback(); }}>
+                      {ytPlaying ? <svg viewBox="0 0 24 24" className="w-10 h-10 fill-current"><path d="M6 19h4V5H6v14zm8-14v14h4V5h-4z" /></svg> : <svg viewBox="0 0 24 24" className="w-10 h-10 fill-current ml-1"><path d="M8 5v14l11-7z" /></svg>}
                     </button>
-                    <button type="button" className="w-12 h-12 rounded-full flex items-center justify-center text-zinc-400 hover:text-white transition-colors cursor-pointer active:scale-90" onClick={(e) => { e.stopPropagation(); if (ytPlayerRef.current) { const t = Math.min(ytDuration, ytCurrentTime + 5); setYtCurrentTime(t); ytPlayerRef.current.seekTo(t, true); } }}>
+                    <button type="button" className="w-12 h-12 rounded-full flex items-center justify-center text-zinc-400 hover:text-white transition-colors cursor-pointer active:scale-90" onClick={(e) => { e.stopPropagation(); seekActiveAudio(Math.min(ytDuration || 9999, ytCurrentTime + 5)); }}>
                       <span className="material-symbols-outlined text-[28px]">forward_5</span>
                     </button>
-                    <button type="button" className="w-12 h-12 rounded-full flex items-center justify-center text-zinc-400 hover:text-white transition-colors cursor-pointer active:scale-90" onClick={(e) => { e.stopPropagation(); if (ytPlayerRef.current) { const t = Math.min(ytDuration, ytCurrentTime + 10); setYtCurrentTime(t); ytPlayerRef.current.seekTo(t, true); } }}>
+                    <button type="button" className="w-12 h-12 rounded-full flex items-center justify-center text-zinc-400 hover:text-white transition-colors cursor-pointer active:scale-90" onClick={(e) => { e.stopPropagation(); seekActiveAudio(Math.min(ytDuration || 9999, ytCurrentTime + 10)); }}>
                       <span className="material-symbols-outlined text-[28px]">forward_10</span>
                     </button>
                   </div>
@@ -6909,10 +7864,14 @@ function formatTimeWithMs(seconds: number) {
           {!isMobile && (
             <div className="fixed bottom-0 left-0 right-0 h-[52px] bg-[#16181d] border-t border-white/10 z-[200000] flex items-center justify-between pl-4 pr-16 gap-4 shadow-[0_-6px_24px_rgba(0,0,0,0.45)] animate-in slide-in-from-bottom-full duration-200 select-none">
               
-              {/* LEFT: Compact Track Pill & Utility Icons */}
-              <div className="flex items-center gap-2.5 w-1/3 min-w-[180px]">
+              {/* LEFT: Compact Track Pill, Source Toggle & Utility Icons */}
+              <div className="flex items-center gap-2.5 w-1/3 min-w-[220px]">
                 <div className="w-8 h-8 rounded bg-surface-container flex items-center justify-center shrink-0 overflow-hidden border border-white/10">
-                  <img src={`https://img.youtube.com/vi/${youtubeVideoId}/default.jpg`} alt="thumbnail" className="w-full h-full object-cover opacity-90" />
+                  {audioSource === "local" || !youtubeVideoId ? (
+                    <span className="material-symbols-outlined text-emerald-400 !text-[18px]">graphic_eq</span>
+                  ) : (
+                    <img src={`https://img.youtube.com/vi/${youtubeVideoId}/default.jpg`} alt="thumbnail" className="w-full h-full object-cover opacity-90" />
+                  )}
                 </div>
                 <div className="flex flex-col min-w-0">
                   <h2 className="font-extrabold text-[12px] text-zinc-100 truncate tracking-tight leading-none">
@@ -6922,7 +7881,29 @@ function formatTimeWithMs(seconds: number) {
                     {formArtist || "Unknown Artist"}
                   </span>
                 </div>
-                <div className="h-5 w-px bg-white/10 mx-1 shrink-0" />
+                <div className="flex items-center bg-[#0e0e10] p-0.5 rounded-lg border border-white/10 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => switchAudioSource("local")}
+                    className={`px-2 py-1 rounded-md text-[9px] font-black uppercase tracking-wider cursor-pointer transition-colors ${
+                      audioSource === "local" ? "bg-[#2563eb] text-white" : "text-zinc-400 hover:text-white"
+                    }`}
+                  >
+                    Stems ({stemChannels.length})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      isOnline ? switchAudioSource("youtube") : openNoConnectionModal("YouTube playback")
+                    }
+                    className={`px-2 py-1 rounded-md text-[9px] font-black uppercase tracking-wider cursor-pointer transition-colors ${
+                      audioSource === "youtube" ? "bg-[#2563eb] text-white" : "text-zinc-400 hover:text-white"
+                    }`}
+                  >
+                    YT
+                  </button>
+                </div>
+                <div className="h-5 w-px bg-white/10 mx-0.5 shrink-0" />
                 <button
                   type="button"
                   aria-label="Song chapters"
@@ -6942,8 +7923,7 @@ function formatTimeWithMs(seconds: number) {
                   title="Rewind to start"
                   onClick={(e) => {
                     e.stopPropagation();
-                    setYtCurrentTime(0);
-                    ytPlayerRef.current?.seekTo?.(0, true);
+                    seekActiveAudio(0);
                   }}
                   className="flex flex-col items-center justify-center h-9 px-2 rounded-md text-zinc-300 hover:text-white hover:bg-white/10 transition-colors cursor-pointer active:scale-90"
                 >
@@ -6956,11 +7936,7 @@ function formatTimeWithMs(seconds: number) {
                   title="Back 5s"
                   onClick={(e) => {
                     e.stopPropagation();
-                    if (ytPlayerRef.current) {
-                      const t = Math.max(0, ytCurrentTime - 5);
-                      setYtCurrentTime(t);
-                      ytPlayerRef.current.seekTo(t, true);
-                    }
+                    seekActiveAudio(Math.max(0, ytCurrentTime - 5));
                   }}
                   className="flex items-center justify-center h-8 w-8 rounded-md text-zinc-400 hover:text-white hover:bg-white/10 transition-colors cursor-pointer active:scale-90"
                 >
@@ -6992,11 +7968,7 @@ function formatTimeWithMs(seconds: number) {
                   title="Forward 5s"
                   onClick={(e) => {
                     e.stopPropagation();
-                    if (ytPlayerRef.current) {
-                      const t = Math.min(ytDuration, ytCurrentTime + 5);
-                      setYtCurrentTime(t);
-                      ytPlayerRef.current.seekTo(t, true);
-                    }
+                    seekActiveAudio(Math.min(ytDuration || 9999, ytCurrentTime + 5));
                   }}
                   className="flex items-center justify-center h-8 w-8 rounded-md text-zinc-400 hover:text-white hover:bg-white/10 transition-colors cursor-pointer active:scale-90"
                 >
@@ -7025,8 +7997,7 @@ function formatTimeWithMs(seconds: number) {
                   value={ytCurrentTime}
                   onChange={(e) => {
                     const t = parseFloat(e.target.value);
-                    setYtCurrentTime(t);
-                    if (ytPlayerRef.current && typeof ytPlayerRef.current.seekTo === 'function') ytPlayerRef.current.seekTo(t, true);
+                    seekActiveAudio(t);
                   }}
                   className="w-full max-w-[200px] h-1 bg-zinc-700 rounded-full appearance-none outline-none cursor-pointer [&::-webkit-slider-thumb]:appearance-none [&::-webkit-slider-thumb]:w-2.5 [&::-webkit-slider-thumb]:h-2.5 [&::-webkit-slider-thumb]:bg-white [&::-webkit-slider-thumb]:rounded-full hover:[&::-webkit-slider-thumb]:scale-125 transition-all"
                   style={{ background: `linear-gradient(to right, #38BDF8 ${ytDuration > 0 ? (ytCurrentTime / ytDuration) * 100 : 0}%, #333336 ${ytDuration > 0 ? (ytCurrentTime / ytDuration) * 100 : 0}%)` }}
@@ -7062,6 +8033,164 @@ function formatTimeWithMs(seconds: number) {
             </div>
           )}
         </>
+      )}
+
+      {/* GOOGLE DRIVE STEMS BROWSER & DOWNLOADER MODAL */}
+      {isDriveOpen && (
+        <div className="fixed inset-0 z-[450000] flex items-end justify-center p-0 sm:items-center sm:p-4">
+          <div
+            className="absolute inset-0 bg-black/75 backdrop-blur-sm"
+            onClick={() => {
+              if (!driveDownloadingId) setIsDriveOpen(false);
+            }}
+          />
+          <div className="relative z-10 flex w-full max-h-[88dvh] flex-col overflow-hidden rounded-t-3xl border border-white/15 bg-[#18181B] shadow-2xl sm:max-w-xl sm:rounded-3xl">
+            <div className="flex items-center justify-between border-b border-white/10 bg-[#131315] px-5 py-4 shrink-0">
+              <div>
+                <h4 className="text-sm font-black uppercase tracking-wider text-white">
+                  Google Drive Stems Browser
+                </h4>
+                <p className="text-[11px] font-medium text-[#8d90a0]">
+                  Select a song ZIP or stem audio file to download &amp; load for{" "}
+                  <span className="text-white font-semibold">{formTitle || "this song"}</span>.
+                </p>
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  disabled={isListingDrive || Boolean(driveDownloadingId)}
+                  onClick={() => void handleOpenGoogleDriveStems(true)}
+                  className="rounded-lg border border-white/10 bg-[#27272A] px-3 py-1.5 text-[10px] font-black uppercase tracking-wider text-[#e5e1e4] hover:bg-[#353437] cursor-pointer disabled:opacity-40"
+                >
+                  {isListingDrive ? "Refreshing..." : "Refresh"}
+                </button>
+                <button
+                  type="button"
+                  disabled={Boolean(driveDownloadingId)}
+                  onClick={() => setIsDriveOpen(false)}
+                  className="w-8 h-8 rounded-full bg-[#27272A] text-[#c3c6d7] hover:text-white flex items-center justify-center cursor-pointer disabled:opacity-40"
+                >
+                  ✕
+                </button>
+              </div>
+            </div>
+
+            {(() => {
+              const matchedFiles = findMatchingDriveStemFiles(driveFiles, formTitle);
+              const primaryZipMatch = matchedFiles.find((f) => /\.zip$/i.test(f.name));
+              const quickTargets = primaryZipMatch ? [primaryZipMatch] : matchedFiles;
+              const filteredFiles = driveFiles.filter((file) =>
+                file.name.toLowerCase().includes(driveSearchQuery.trim().toLowerCase()),
+              );
+              const loadedLabel = driveProgress ? formatDriveFileSize(String(driveProgress.loadedBytes)) : null;
+              const totalLabel = driveProgress?.totalBytes ? formatDriveFileSize(String(driveProgress.totalBytes)) : null;
+
+              return (
+                <div className="flex flex-1 flex-col overflow-hidden p-4 sm:p-5 gap-3">
+                  {stemsError && (
+                    <div className="rounded-xl border border-[#ffb4ab]/30 bg-[#93000a]/30 px-3.5 py-2.5 text-xs font-bold text-[#ffb4ab]">
+                      {stemsError}
+                    </div>
+                  )}
+
+                  {quickTargets.length > 0 && (
+                    <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-emerald-400/30 bg-emerald-500/10 px-3.5 py-2.5">
+                      <div className="min-w-0">
+                        <div className="text-[10px] font-black uppercase tracking-wider text-emerald-300">
+                          Matched for {formTitle}
+                        </div>
+                        <div className="truncate text-xs font-semibold text-white">
+                          {quickTargets[0].name}
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        disabled={Boolean(driveDownloadingId) || isListingDrive}
+                        onClick={() => void handleDownloadDriveStem(quickTargets[0])}
+                        className="shrink-0 rounded-lg bg-emerald-500 px-3 py-1.5 text-[10px] font-black uppercase tracking-wider text-zinc-950 hover:bg-emerald-400 cursor-pointer disabled:opacity-40"
+                      >
+                        {driveDownloadingId === quickTargets[0].id ? "Downloading..." : "Download & Load"}
+                      </button>
+                    </div>
+                  )}
+
+                  {(driveStatus || driveProgress) && (
+                    <div className="rounded-xl border border-[#7bd0ff]/30 bg-[#0e0e10] px-3.5 py-2.5">
+                      <div className="flex items-center justify-between gap-2 text-[11px]">
+                        <span className="truncate font-semibold text-[#7bd0ff]">
+                          {driveStatus ?? "Downloading..."}
+                        </span>
+                        <span className="shrink-0 font-mono text-[10px] font-bold tabular-nums text-white">
+                          {driveProgress?.percent !== null && driveProgress?.percent !== undefined
+                            ? `${driveProgress.percent}%${loadedLabel && totalLabel ? ` • ${loadedLabel} / ${totalLabel}` : ""}`
+                            : loadedLabel ?? ""}
+                        </span>
+                      </div>
+                      <div className="mt-2 h-2 w-full overflow-hidden rounded-full bg-[#27272A]">
+                        <div
+                          className="h-full rounded-full bg-[#2563eb] transition-all duration-150"
+                          style={
+                            driveProgress?.percent !== null && driveProgress?.percent !== undefined
+                              ? { width: `${driveProgress.percent}%` }
+                              : { width: "50%" }
+                          }
+                        />
+                      </div>
+                    </div>
+                  )}
+
+                  <input
+                    type="search"
+                    value={driveSearchQuery}
+                    onChange={(e) => setDriveSearchQuery(e.target.value)}
+                    placeholder="Search song ZIP or stem in Google Drive..."
+                    className="w-full rounded-xl border border-white/10 bg-[#0e0e10] px-3 py-2 text-xs font-medium text-white placeholder:text-[#8d90a0] focus:border-[#2563eb] focus:outline-none"
+                  />
+
+                  <div className="flex-1 overflow-y-auto divide-y divide-white/5 rounded-xl border border-white/10 bg-[#131315]">
+                    {isListingDrive ? (
+                      <div className="p-6 text-center text-xs font-medium text-[#8d90a0]">
+                        Scanning Google Drive stems folder...
+                      </div>
+                    ) : filteredFiles.length === 0 ? (
+                      <div className="p-6 text-center text-xs font-medium text-[#8d90a0]">
+                        {driveFiles.length === 0
+                          ? "No .zip or stem audio files found in Google Drive."
+                          : "No files match your search."}
+                      </div>
+                    ) : (
+                      filteredFiles.map((file) => {
+                        const isDownloading = driveDownloadingId === file.id;
+                        const sizeLabel = formatDriveFileSize(file.size);
+                        return (
+                          <div
+                            key={file.id}
+                            className="flex items-center justify-between gap-3 px-3.5 py-2.5 hover:bg-white/[0.03]"
+                          >
+                            <div className="min-w-0">
+                              <div className="truncate text-xs font-semibold text-white">{file.name}</div>
+                              {sizeLabel && (
+                                <div className="text-[10px] font-mono text-[#8d90a0]">{sizeLabel}</div>
+                              )}
+                            </div>
+                            <button
+                              type="button"
+                              disabled={Boolean(driveDownloadingId)}
+                              onClick={() => void handleDownloadDriveStem(file)}
+                              className="shrink-0 rounded-lg bg-[#2563eb] hover:bg-blue-500 px-3 py-1.5 text-[10px] font-black uppercase tracking-wider text-white cursor-pointer disabled:opacity-40"
+                            >
+                              {isDownloading ? `${driveProgress?.percent ?? 0}%` : "Download"}
+                            </button>
+                          </div>
+                        );
+                      })
+                    )}
+                  </div>
+                </div>
+              );
+            })()}
+          </div>
+        </div>
       )}
 
       <div 

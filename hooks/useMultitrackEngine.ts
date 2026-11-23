@@ -142,10 +142,10 @@ export function useMultitrackEngine(getAudioContext: () => AudioContext | null) 
   const clear = useCallback(() => {
     cancelLoad();
     engineRef.current?.setStems([]);
-    setCurrentTimeSeconds(0);
-    setDurationSeconds(0);
-    setMixes([]);
-    setWaveforms([]);
+    setCurrentTimeSeconds((prev) => (prev === 0 ? prev : 0));
+    setDurationSeconds((prev) => (prev === 0 ? prev : 0));
+    setMixes((prev) => (prev.length === 0 ? prev : []));
+    setWaveforms((prev) => (prev.length === 0 ? prev : []));
   }, [cancelLoad]);
 
   useEffect(() => {

@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { createClient } from "../utils/supabase/client";
 import { useEngine } from "../app/context/EngineContext";
 
@@ -44,7 +44,7 @@ function getDatabaseErrorInfo(error: unknown) {
 }
 
 export default function PositionRequestsFab() {
-  const supabase = createClient();
+  const supabase = useMemo(() => createClient(), []);
   const { activeRole, simulatedRole, userTeamId } = useEngine();
   const [requests, setRequests] = useState<PositionRequest[]>([]);
   const [loadedWorkspaceId, setLoadedWorkspaceId] = useState<string | null>(null);

@@ -351,6 +351,8 @@ export default function Sidebar() {
     let lastScrollY = 0;
     let ticking = false;
     const handleScroll = (e: Event) => {
+      const rawTarget = e.target instanceof HTMLElement ? e.target : null;
+      if (rawTarget?.closest("[data-no-nav-hide='true']")) return;
       const target = (e.target as Document).scrollingElement || (e.target as HTMLElement);
       const currentScrollY = target.scrollTop || window.scrollY || 0;
       if (!ticking) {

@@ -8,6 +8,7 @@ import { getAllSongs } from "../../utils/supabase/actions";
 import PageSkeleton from '../../components/PageSkeleton';
 import OfflineSongButton from "../../components/OfflineSongButton";
 import { captureOfflineGeneration, getOfflineSongs, getSongIndex, saveSongIndex } from "../../lib/offline-db";
+import { getAllSongIdsWithStems } from "../../lib/offline-audio";
 import { useOnlineStatus } from "../context/NetworkContext";
 
 import { getSongContentType, SongContentType } from "../setlists/[id]/live/utils/setlist-helpers";
@@ -34,6 +35,7 @@ const QUICK_FILTERS = [
   { id: "chords-lyrics", label: "Chords & Lyrics" },
   { id: "fast-praise", label: "Fast / Praise" },
   { id: "slow-worship", label: "Slow / Worship" },
+  { id: "stems-included", label: "Stems Ready" },
   { id: "youtube-included", label: "YouTube Included" },
   { id: "youtube-sync", label: "YouTube Sync Validated" },
   { id: "bookmarked", label: "Bookmarked", count: true },
@@ -83,6 +85,7 @@ export default function SongsListPage() {
   const { simulatedUserId, realUserId, activeRole, userTeamId } = useEngine();
   const { isOnline, openNoConnectionModal } = useOnlineStatus();
   const [offlineSongIds, setOfflineSongIds] = useState<string[]>([]);
+  const [stemSongIds, setStemSongIds] = useState<string[]>([]);
   const [offlineLoadError, setOfflineLoadError] = useState("");
 
   useEffect(() => {
@@ -260,8 +263,12 @@ export default function SongsListPage() {
     setLoading(true);
     try {
       if (!realUserId) return;
-      const downloads = await getOfflineSongs(realUserId);
+      const [downloads, stemIds] = await Promise.all([
+        getOfflineSongs(realUserId),
+        getAllSongIdsWithStems(realUserId).catch(() => [] as string[]),
+      ]);
       setOfflineSongIds(downloads.map((song) => song.id));
+      setStemSongIds(stemIds);
       if (!isOnline) {
         const index = await getSongIndex(realUserId);
         const indexedIds = new Set(index.map((song) => song.id));
@@ -373,6 +380,9 @@ export default function SongsListPage() {
     const refresh = () => {
       void getOfflineSongs(realUserId).then((songs) => setOfflineSongIds(songs.map((song) => song.id)))
         .catch((error: unknown) => { console.error("Could not load offline song status.", error); setOfflineLoadError("Could not read offline storage."); });
+      void getAllSongIdsWithStems(realUserId)
+        .then((ids) => setStemSongIds(ids))
+        .catch(() => {});
     };
     window.addEventListener("onpraise-offline-data", refresh);
     return () => window.removeEventListener("onpraise-offline-data", refresh);
@@ -642,7 +652,8 @@ export default function SongsListPage() {
       if (tempo >= 110 || tempo === 0) return false; 
     }
 
-    // YouTube Filters
+    // Stems & YouTube Filters
+    if (activeFilterId === "stems-included" && !stemSongIds.includes(song.id)) return false;
     if (activeFilterId === "youtube-included" && !song.youtube_url) return false;
     if (activeFilterId === "youtube-sync" && !song.is_youtube_sync_validated) return false;
 
@@ -940,6 +951,13 @@ export default function SongsListPage() {
                   </span>
                 )}
                 
+                {stemSongIds.includes(song.id) && (
+                  <span className="h-5 inline-flex items-center justify-center gap-1 px-2 rounded-full bg-emerald-500/15 text-emerald-400 text-[8px] font-black uppercase tracking-widest border border-emerald-500/30 shadow-sm">
+                    <span className="material-symbols-outlined leading-none" style={{ fontSize: "11px" }}>graphic_eq</span>
+                    <span className="leading-none pt-px">Stems</span>
+                  </span>
+                )}
+
                 {song.youtube_url && song.approval_status !== 'pending' && (
                   <span className="h-5 inline-flex items-center justify-center gap-1 px-2 rounded-full bg-red-500/10 text-red-500 text-[8px] font-black uppercase tracking-widest border border-red-500/30 shadow-sm">
                     <svg viewBox="0 0 24 24" className="w-[11px] h-[11px] fill-red-500 shrink-0">
