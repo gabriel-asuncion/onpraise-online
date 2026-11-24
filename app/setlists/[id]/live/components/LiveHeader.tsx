@@ -40,6 +40,8 @@ interface LiveHeaderProps {
   recordingAccumulatedMs?: number;
   telemetrySaveError?: string | null;
   getGlobalTime?: () => number;
+  isShuffleEnabled?: boolean;
+  onToggleShuffle?: () => void;
 }
 
 export function LiveHeader({
@@ -52,7 +54,8 @@ export function LiveHeader({
   scrollContainerRef, activeSectionName, nextSectionName, handleSyncBack,
   showSyncBack, setIsUserLobbyOpen, unreadMessageCount = 0, setIsChaptersModalOpen,
   isRecordingTelemetry = false, isTelemetryPaused = false, recordingStartTime,
-  recordingAccumulatedMs = 0, telemetrySaveError, getGlobalTime
+  recordingAccumulatedMs = 0, telemetrySaveError, getGlobalTime,
+  isShuffleEnabled = false, onToggleShuffle
 }: LiveHeaderProps) {
   
   const [isExpanded, setIsExpanded] = useState(false);
@@ -227,6 +230,23 @@ export function LiveHeader({
           <span className="material-symbols-outlined text-[18px]">settings</span>
         </button>
 
+        {onToggleShuffle && (
+          <button
+            type="button"
+            onClick={(e) => { e.stopPropagation(); onToggleShuffle(); }}
+            aria-pressed={isShuffleEnabled}
+            aria-label={isShuffleEnabled ? "Disable random play" : "Enable random play"}
+            title={isShuffleEnabled ? "Random Play: On" : "Random Play: Off"}
+            className={`w-8 h-8 flex items-center justify-center rounded-full transition-colors active:scale-95 cursor-pointer ${
+              isShuffleEnabled
+                ? "bg-primary/20 text-primary border border-primary/40"
+                : "text-zinc-400 hover:text-white hover:bg-white/10"
+            }`}
+          >
+            <span className="material-symbols-outlined text-[18px]">shuffle</span>
+          </button>
+        )}
+
         <button 
           onClick={(e) => {
             e.stopPropagation(); 
@@ -289,14 +309,18 @@ export function LiveHeader({
                 </div>
               ))}
           </div>
-          <div className="flex items-center gap-1.5 font-mono text-[10px] font-bold tabular-nums text-on-surface-variant" aria-live="off">
-            <span className={`w-1.5 h-1.5 rounded-full ${isRecordingTelemetry && !isTelemetryPaused ? "bg-red-500 animate-pulse" : "bg-outline-variant"}`} />
-            <span>{isTelemetryPaused ? "PAUSED" : "REHEARSAL"} {telemetryTime}</span>
-          </div>
-          {telemetrySaveError && (
-            <span role="alert" className="max-w-40 text-center text-[9px] font-semibold text-red-600">
-              {telemetrySaveError}
-            </span>
+          {!isSoloMode && (
+            <>
+              <div className="flex items-center gap-1.5 font-mono text-[10px] font-bold tabular-nums text-on-surface-variant" aria-live="off">
+                <span className={`w-1.5 h-1.5 rounded-full ${isRecordingTelemetry && !isTelemetryPaused ? "bg-red-500 animate-pulse" : "bg-outline-variant"}`} />
+                <span>{isTelemetryPaused ? "PAUSED" : "REHEARSAL"} {telemetryTime}</span>
+              </div>
+              {telemetrySaveError && (
+                <span role="alert" className="max-w-40 text-center text-[9px] font-semibold text-red-600">
+                  {telemetrySaveError}
+                </span>
+              )}
+            </>
           )}
         </div>
         
@@ -504,6 +528,23 @@ export function LiveHeader({
           >
             <span className="material-symbols-outlined text-[20px]">settings</span>
           </button>
+
+          {onToggleShuffle && (
+            <button
+              type="button"
+              onClick={onToggleShuffle}
+              aria-pressed={isShuffleEnabled}
+              aria-label={isShuffleEnabled ? "Disable random play" : "Enable random play"}
+              title={isShuffleEnabled ? "Random Play: On (Infinite)" : "Random Play: Off"}
+              className={`w-10 h-10 rounded-full flex items-center justify-center transition-colors cursor-pointer border ${
+                isShuffleEnabled
+                  ? "bg-primary/20 text-primary border-primary/40"
+                  : "text-zinc-300 hover:text-white hover:bg-white/10 border-white/10"
+              }`}
+            >
+              <span className="material-symbols-outlined text-[20px]">shuffle</span>
+            </button>
+          )}
 
           <button 
             onClick={(e) => {

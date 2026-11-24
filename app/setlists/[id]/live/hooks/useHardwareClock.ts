@@ -77,6 +77,11 @@ export interface HardwareClockConfig {
   updateMetronomeUI: (beat: number, isPlaying: boolean, measureLength?: number, absoluteBeat?: number) => void;
   activeLineIndexRef: React.MutableRefObject<number>;
   setActiveLineIndex: (idx: number) => void;
+  activeRepeatIndexRef?: React.MutableRefObject<number>;
+  setActiveRepeatIndex?: (idx: number) => void;
+  pickNextTrackIndex?: () => number | null;
+  useFullMediaDuration?: boolean;
+  getRemainingMediaMs?: () => number | null;
   handleAdvanceToNextSetlistTrack: () => void;
   sectionStartTimeRef: React.MutableRefObject<number>;
   pauseOffsetMsRef: React.MutableRefObject<number>;
@@ -302,10 +307,18 @@ export function useHardwareClock(config: HardwareClockConfig) {
           );
           const totalSongDurationMs = computedSongBeats * beatSpeedMsCurrent;
           const elapsedInSongMs = (sectionStartBeat * beatSpeedMsCurrent) + visualElapsedMs;
-          const songMsRemaining = totalSongDurationMs - elapsedInSongMs;
-          if (totalSongDurationMs > 0 && songMsRemaining > 120 && songMsRemaining <= maxFadeWindowMs + 110) {
-            const nextTrackIdx = c.playingTrackIndexRef.current + 1;
-            if (nextTrackIdx < (c.tracksListRef?.current?.length ?? 0)) {
+          const timelineMsRemaining = totalSongDurationMs - elapsedInSongMs;
+          const mediaMsRemaining = c.useFullMediaDuration ? (c.getRemainingMediaMs?.() ?? null) : null;
+          const songMsRemaining = mediaMsRemaining !== null ? mediaMsRemaining : timelineMsRemaining;
+          if (songMsRemaining > 120 && songMsRemaining <= maxFadeWindowMs + 110) {
+            const nextTrackIdx = c.pickNextTrackIndex
+              ? c.pickNextTrackIndex()
+              : c.playingTrackIndexRef.current + 1;
+            if (
+              nextTrackIdx !== null &&
+              nextTrackIdx >= 0 &&
+              nextTrackIdx < (c.tracksListRef?.current?.length ?? 0)
+            ) {
               const songEndGlobalTime = globalNow + songMsRemaining;
               const fadeDurationSecs = Math.max(0.15, songMsRemaining / 1000);
               c.onTriggerSongCrossfade(nextTrackIdx, 0, globalNow, songEndGlobalTime, fadeDurationSecs);
@@ -534,9 +547,40 @@ export function useHardwareClock(config: HardwareClockConfig) {
         if (targetLineIdx >= safeLinesCount) targetLineIdx = safeLinesCount - 1;
       }
 
-      if (c.activeLineIndexRef.current !== targetLineIdx) {
-        c.activeLineIndexRef.current = targetLineIdx;
-        c.setActiveLineIndex(targetLineIdx);
+      const targetRepeatIdx = Math.min(
+        Math.max(0, sectionMultiplier - 1),
+        Math.floor(cappedCoreBeat / safeBaseLoopBeats),
+      );
+      if (
+        c.activeRepeatIndexRef &&
+        c.activeRepeatIndexRef.current !== targetRepeatIdx
+      ) {
+        c.activeRepeatIndexRef.current = targetRepeatIdx;
+        c.setActiveRepeatIndex?.(targetRepeatIdx);
+      }
+
+      const isFinalSectionTail =
+        c.useFullMediaDuration === true &&
+        idx === secs.length - 1 &&
+        elapsedMs >= totalDurationMs;
+      const effectiveLineIdx = isFinalSectionTail ? -1 : targetLineIdx;
+
+      if (c.activeLineIndexRef.current !== effectiveLineIdx) {
+        c.activeLineIndexRef.current = effectiveLineIdx;
+        c.setActiveLineIndex(effectiveLineIdx);
+      }
+
+      const mediaMsRemainingAtTick = c.useFullMediaDuration ? (c.getRemainingMediaMs?.() ?? null) : null;
+
+      if (
+        c.useFullMediaDuration &&
+        mediaMsRemainingAtTick !== null &&
+        mediaMsRemainingAtTick <= 120 &&
+        !c.pendingSongCrossfadeRef?.current &&
+        (isCurrentlyMD || !c.localPresenceUserRef.current)
+      ) {
+        c.handleAdvanceToNextSetlistTrack?.();
+        return;
       }
 
       if (elapsedMs >= totalDurationMs && !c.pendingSongCrossfadeRef?.current) {
@@ -558,6 +602,12 @@ export function useHardwareClock(config: HardwareClockConfig) {
           c.setCurrentSectionIndex(nextSectionIdx);
           c.hasPlayedCueRef.current = false;
           c.mdSectionStartTimeRef.current = c.mdSectionStartTimeRef.current + totalDurationMs;
+        } else if (
+          (!c.useFullMediaDuration || mediaMsRemainingAtTick === null || mediaMsRemainingAtTick <= 120) &&
+          (isCurrentlyMD || !c.localPresenceUserRef.current)
+        ) {
+          // Final section ended: advance to the next song in the setlist or playlist
+          c.handleAdvanceToNextSetlistTrack?.();
         }
       }
     };

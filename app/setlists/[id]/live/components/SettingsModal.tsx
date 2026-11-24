@@ -46,8 +46,11 @@ interface SettingsModalProps {
   setIsSimplifiedMode: (val: boolean) => void;
   isTracksMode: boolean;
   setIsTracksMode: (val: boolean) => void;
-  isZenMode: boolean;
-  setIsZenMode: (val: boolean) => void;
+  isZenMode?: boolean;
+  setIsZenMode?: (val: boolean) => void;
+  isLyricsMode?: boolean;
+  setIsLyricsMode?: (val: boolean) => void;
+  isSoloMode?: boolean;
   lineSpacing: number;
   setLineSpacing: (val: number) => void;
   lyricsFontSize: number;
@@ -174,7 +177,7 @@ export function SettingsModal(props: SettingsModalProps) {
   const {
     localPresenceUser, onlineUsers, handleToggleMusicDirectorMode,
     showChords, setShowChords, chordFormat, setChordFormat, isSimplifiedMode, setIsSimplifiedMode,
-    isZenMode,     setIsZenMode, isTracksMode, setIsTracksMode,
+    isZenMode = false, setIsZenMode, isLyricsMode = false, setIsLyricsMode, isSoloMode = false, isTracksMode, setIsTracksMode,
     lineSpacing, setLineSpacing, lyricsFontSize, setLyricsFontSize,
     isMetronomeSoundEnabled, setIsMetronomeSoundEnabled, isDoubleMetronomeEnabled, setIsDoubleMetronomeEnabled,
     metronomeSoundType, setMetronomeSoundType, 
@@ -235,29 +238,33 @@ export function SettingsModal(props: SettingsModalProps) {
           {/* PERFORMANCE AUTHORIZATION & MIXER       */}
           {/* ======================================= */}
           <div className="flex flex-col gap-3">
-            <span className="text-[15px] font-extrabold text-on-surface tracking-tight">Performance Authorization</span>
+            <span className="text-[15px] font-extrabold text-on-surface tracking-tight">
+              {isSoloMode ? "Audio & Mixer" : "Performance Authorization"}
+            </span>
             <div className="w-full bg-surface-container rounded-xl p-3 flex flex-col gap-3 shadow-sm border border-outline-variant/20">
-              <div className="flex items-center justify-between px-1">
-                <div className="flex items-center gap-3">
-                  <div className={`w-8 h-8 rounded-lg flex items-center justify-center ${isMDActive ? 'bg-primary-container text-primary' : alternateMD ? 'bg-surface-container-highest text-on-surface-variant' : 'bg-surface-container-high text-secondary'}`}>
-                    <span className="material-symbols-outlined text-[20px]">{isMDActive ? "verified_user" : alternateMD ? "lock" : "stop_circle"}</span>
+              {!isSoloMode && (
+                <div className="flex items-center justify-between px-1">
+                  <div className="flex items-center gap-3">
+                    <div className={`w-8 h-8 rounded-lg flex items-center justify-center ${isMDActive ? 'bg-primary-container text-primary' : alternateMD ? 'bg-surface-container-highest text-on-surface-variant' : 'bg-surface-container-high text-secondary'}`}>
+                      <span className="material-symbols-outlined text-[20px]">{isMDActive ? "verified_user" : alternateMD ? "lock" : "stop_circle"}</span>
+                    </div>
+                    <div className="flex flex-col">
+                      <span className="text-[13px] text-on-surface font-bold">{isMDActive ? "You are Music Director" : alternateMD ? `MD Mode Active (${alternateMD.name})` : "Take MD Control"}</span>
+                      <span className="text-[11px] text-on-surface-variant">Master tempo & cue override</span>
+                    </div>
                   </div>
-                  <div className="flex flex-col">
-                    <span className="text-[13px] text-on-surface font-bold">{isMDActive ? "You are Music Director" : alternateMD ? `MD Mode Active (${alternateMD.name})` : "Take MD Control"}</span>
-                    <span className="text-[11px] text-on-surface-variant">Master tempo & cue override</span>
-                  </div>
+                  
+                  {/* Toggle Switch */}
+                  <button 
+                    onClick={handleToggleMusicDirectorMode} 
+                    disabled={!!alternateMD}
+                    className={`relative inline-flex h-7 w-12 items-center rounded-full p-0.5 transition-colors focus:outline-none cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed ${isMDActive ? 'bg-[#2563eb]' : 'bg-surface-container-highest'}`} 
+                    type="button"
+                  >
+                    <span className={`inline-block h-6 w-6 transform rounded-full bg-white transition-transform duration-200 ease-in-out shadow-sm ${isMDActive ? 'translate-x-5' : 'translate-x-0 bg-outline'}`}></span>
+                  </button>
                 </div>
-                
-                {/* Toggle Switch */}
-                <button 
-                  onClick={handleToggleMusicDirectorMode} 
-                  disabled={!!alternateMD}
-                  className={`relative inline-flex h-7 w-12 items-center rounded-full p-0.5 transition-colors focus:outline-none cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed ${isMDActive ? 'bg-[#2563eb]' : 'bg-surface-container-highest'}`} 
-                  type="button"
-                >
-                  <span className={`inline-block h-6 w-6 transform rounded-full bg-white transition-transform duration-200 ease-in-out shadow-sm ${isMDActive ? 'translate-x-5' : 'translate-x-0 bg-outline'}`}></span>
-                </button>
-              </div>
+              )}
 
               <button 
                 type="button" 
@@ -317,10 +324,10 @@ export function SettingsModal(props: SettingsModalProps) {
                   <span className="px-1.5 py-0.5 rounded text-[8px] font-black bg-tertiary/15 text-tertiary uppercase tracking-widest">Experimental</span>
                 </div>
                 <div className="grid grid-cols-4 p-1 bg-surface-container rounded-lg gap-1 border border-outline-variant/20">
-                  <button onClick={() => { setIsZenMode(false); setIsTracksMode(false); setIsSimplifiedMode(false); }} className={`py-2 rounded-md text-[12px] transition-all ${!isSimplifiedMode && !isZenMode && !isTracksMode ? btnActive : btnInactive}`}>Sheet</button>
-                  <button onClick={() => { setIsZenMode(false); setIsTracksMode(false); setIsSimplifiedMode(true); }} className={`py-2 rounded-md text-[12px] transition-all ${isSimplifiedMode && !isZenMode && !isTracksMode ? btnActive : btnInactive}`}>Stack</button>
-                  <button onClick={() => { setIsZenMode(false); setIsTracksMode(true); }} className={`py-2 rounded-md text-[12px] transition-all ${isTracksMode && !isZenMode ? btnActive : btnInactive}`}>Tracks</button>
-                  <button onClick={() => { triggerClose(); setIsTracksMode(false); setIsZenMode(true); }} className={`py-2 rounded-md text-[12px] transition-all ${isZenMode ? btnActive : btnInactive}`}>Zen</button>
+                  <button onClick={() => { setIsZenMode?.(false); setIsLyricsMode?.(false); setIsTracksMode(false); setIsSimplifiedMode(false); }} className={`py-2 rounded-md text-[12px] transition-all ${!isSimplifiedMode && !isLyricsMode && !isZenMode && !isTracksMode ? btnActive : btnInactive}`}>Sheet</button>
+                  <button onClick={() => { setIsZenMode?.(false); setIsLyricsMode?.(false); setIsTracksMode(false); setIsSimplifiedMode(true); }} className={`py-2 rounded-md text-[12px] transition-all ${isSimplifiedMode && !isLyricsMode && !isZenMode && !isTracksMode ? btnActive : btnInactive}`}>Stack</button>
+                  <button onClick={() => { setIsZenMode?.(false); setIsLyricsMode?.(false); setIsSimplifiedMode(false); setIsTracksMode(true); }} className={`py-2 rounded-md text-[12px] transition-all ${isTracksMode && !isLyricsMode && !isZenMode ? btnActive : btnInactive}`}>Tracks</button>
+                  <button onClick={() => { setIsZenMode?.(false); setIsTracksMode(false); setIsSimplifiedMode(false); setIsLyricsMode?.(true); }} className={`py-2 rounded-md text-[12px] transition-all ${isLyricsMode ? btnActive : btnInactive}`}>Lyrics</button>
                 </div>
               </div>
 
@@ -399,7 +406,7 @@ export function SettingsModal(props: SettingsModalProps) {
                 </div>
               )}
 
-              {setIsRecordModalOpen && (
+              {!isSoloMode && setIsRecordModalOpen && (
                 <button
                   type="button"
                   onClick={() => { triggerClose(); setIsRecordModalOpen(true); }}

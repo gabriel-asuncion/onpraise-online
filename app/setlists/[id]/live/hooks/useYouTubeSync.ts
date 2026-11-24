@@ -14,6 +14,7 @@ type YouTubePlayer = {
   cueVideoById?: (videoId: string) => void;
   destroy?: () => void;
   getCurrentTime?: () => number;
+  getDuration?: () => number;
   getPlayerState?: () => number;
   getVideoData?: () => { video_id?: string };
   mute?: () => void;
@@ -61,6 +62,8 @@ export function useYouTubeSync({
   const onPlaybackStartedRef = useRef(onPlaybackStarted);
   const onPlaybackErrorRef = useRef(onPlaybackError);
   const requestedVideoIdRef = useRef<string | null>(youtubeVideoId);
+  const crossfadingToVideoIdRef = useRef<string | null>(null);
+  const crossfadeRafRef = useRef<number | null>(null);
   useEffect(() => {
     onPlaybackStartedRef.current = onPlaybackStarted;
     onPlaybackErrorRef.current = onPlaybackError;
@@ -68,6 +71,13 @@ export function useYouTubeSync({
 
   const selectYoutubeVideoId = useRef<(videoId: string | null) => void>(() => {});
   selectYoutubeVideoId.current = (targetVideoId: string | null) => {
+    const wasCrossfadingToTarget =
+      targetVideoId !== null && crossfadingToVideoIdRef.current === targetVideoId;
+    if (crossfadeRafRef.current !== null) {
+      cancelAnimationFrame(crossfadeRafRef.current);
+      crossfadeRafRef.current = null;
+    }
+    crossfadingToVideoIdRef.current = null;
     requestedVideoIdRef.current = targetVideoId;
 
     // Pause and mute all non-active pooled players so background videos never bleed audio
@@ -101,8 +111,71 @@ export function useYouTubeSync({
       try {
         activeEntry.player.unMute?.();
         activeEntry.player.setVolume?.(youtubeVolumeRef.current * 100);
+        if (wasCrossfadingToTarget && activeEntry.player.getPlayerState?.() !== 1) {
+          activeEntry.player.playVideo?.();
+        }
       } catch {}
     }
+  };
+
+  const crossfadeToYoutubeVideoId = useRef<
+    (nextVideoId: string | null, durationSecs: number, startSeconds?: number) => boolean
+  >(() => false);
+  crossfadeToYoutubeVideoId.current = (
+    nextVideoId: string | null,
+    durationSecs: number,
+    startSeconds = 0,
+  ): boolean => {
+    const outgoingPlayer = ytPlayerRef.current;
+    const incomingEntry = nextVideoId ? playerPoolRef.current.get(nextVideoId) : undefined;
+    if (!outgoingPlayer && !incomingEntry?.ready) return false;
+
+    if (crossfadeRafRef.current !== null) {
+      cancelAnimationFrame(crossfadeRafRef.current);
+      crossfadeRafRef.current = null;
+    }
+
+    crossfadingToVideoIdRef.current = nextVideoId;
+    const targetVol = Math.round(youtubeVolumeRef.current * 100);
+    const fadeMs = Math.max(250, durationSecs * 1000);
+    const startTime = performance.now();
+
+    if (incomingEntry?.ready && nextVideoId !== requestedVideoIdRef.current) {
+      try {
+        incomingEntry.player.seekTo?.(Math.max(0, startSeconds), true);
+        incomingEntry.player.unMute?.();
+        incomingEntry.player.setVolume?.(0);
+        incomingEntry.player.playVideo?.();
+      } catch {}
+    }
+
+    const step = (nowTs: number) => {
+      const t = Math.min(1, Math.max(0, (nowTs - startTime) / fadeMs));
+      try {
+        outgoingPlayer?.setVolume?.(Math.round(targetVol * (1 - t)));
+      } catch {}
+      if (incomingEntry?.ready && nextVideoId !== requestedVideoIdRef.current) {
+        try {
+          incomingEntry.player.unMute?.();
+          incomingEntry.player.setVolume?.(Math.round(targetVol * t));
+        } catch {}
+      }
+
+      if (t < 1 && crossfadingToVideoIdRef.current === nextVideoId) {
+        crossfadeRafRef.current = requestAnimationFrame(step);
+      } else {
+        crossfadeRafRef.current = null;
+        if (outgoingPlayer && nextVideoId !== requestedVideoIdRef.current) {
+          try {
+            outgoingPlayer.mute?.();
+            outgoingPlayer.pauseVideo?.();
+          } catch {}
+        }
+      }
+    };
+
+    crossfadeRafRef.current = requestAnimationFrame(step);
+    return true;
   };
 
   useEffect(() => {
@@ -179,12 +252,18 @@ export function useYouTubeSync({
                 getVideoData?: () => { video_id?: string };
               };
             }) => {
-              if (requestedVideoIdRef.current !== videoId) {
+              if (
+                requestedVideoIdRef.current !== videoId &&
+                crossfadingToVideoIdRef.current !== videoId
+              ) {
                 if (event.data === 1) {
                   try {
                     playerPoolRef.current.get(videoId)?.player.pauseVideo?.();
                   } catch {}
                 }
+                return;
+              }
+              if (crossfadingToVideoIdRef.current === videoId) {
                 return;
               }
               if (event.data === 3) {
@@ -316,5 +395,10 @@ export function useYouTubeSync({
     ytSyncPendingRef,
     isYtBufferingRef,
     selectYoutubeVideoId: (videoId: string | null) => selectYoutubeVideoId.current(videoId),
+    crossfadeToYoutubeVideoId: (
+      nextVideoId: string | null,
+      durationSecs: number,
+      startSeconds = 0,
+    ) => crossfadeToYoutubeVideoId.current(nextVideoId, durationSecs, startSeconds),
   };
 }

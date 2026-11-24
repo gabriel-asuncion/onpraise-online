@@ -54,7 +54,7 @@ import { StructureEditorModal } from "./components/StructureEditorModal";
 import { AddBlockModal } from "./components/AddBlockModal";
 import { TransposerModal } from "./components/TransposerModal";
 import { MdLockModal } from "./components/MdLockModal";
-import { ZenMovableFAB } from "./components/ZenMovableFAB";
+import { LyricsView } from "./components/LyricsView";
 import { RecordRehearsalModal } from "./components/RecordRehearsalModal"; // ✅ Add this
 import { UserLobby } from "./components/UserLobby"; // ✅ Add this import
 
@@ -752,8 +752,7 @@ export default function SetlistPerformanceRoomPage() {
   const telemetryUpdateRevisionRef = useRef(0);
   const jumpReasonRef = useRef<"Auto Play" | "Quick Play" | "Queued">("Auto Play");
 
-  const [isZenMode, setIsZenMode] = useState<boolean>(false);
-  const zenOverlayRef = useRef<HTMLDivElement | null>(null);
+  const [isLyricsMode, setIsLyricsMode] = useState<boolean>(false);
 
   const [isPlayingFlow, setIsPlayingFlow] = useState(false);
   const [playbackSessionId, setPlaybackSessionId] = useState(0);
@@ -1229,19 +1228,6 @@ export default function SetlistPerformanceRoomPage() {
         el.classList.add("bg-white", "text-zinc-200", "border-zinc-100");
       }
     });
-
-    // 2. ZEN MODE: Peripheral Soft Gradient Overlay
-    if (isZenMode && zenOverlayRef.current && isPlaying) {
-      const isDownbeat = activeBeat === 1;
-      const flashColor = isDownbeat ? 'rgba(250, 186, 55, 0.45)' : 'rgba(37, 99, 235, 0.25)';
-      const overlay = zenOverlayRef.current;
-      overlay.style.transition = 'none';
-      overlay.style.opacity = '1';
-      overlay.style.boxShadow = `inset 0 0 120px 20px ${flashColor}, inset 0 0 30px 10px ${flashColor}`;
-      void overlay.offsetWidth;
-      overlay.style.transition = 'opacity 0.6s ease-out';
-      overlay.style.opacity = '0';
-    }
   };
 
   const beatMapRef = useRef<CompiledBeatMap>({ totalBeats: 0, nodes: [], sectionStartBeats: [] });
@@ -3390,10 +3376,10 @@ export default function SetlistPerformanceRoomPage() {
   }
 
   function cycleLiveView() {
-    const modes = ["sheet", "stack", "tracks"] as const;
-    const current = isTracksMode ? "tracks" : isSimplifiedMode ? "stack" : "sheet";
+    const modes = ["sheet", "stack", "tracks", "lyrics"] as const;
+    const current = isLyricsMode ? "lyrics" : isTracksMode ? "tracks" : isSimplifiedMode ? "stack" : "sheet";
     const next = modes[(modes.indexOf(current) + 1) % modes.length];
-    setIsZenMode(false);
+    setIsLyricsMode(next === "lyrics");
     setIsTracksMode(next === "tracks");
     setIsSimplifiedMode(next === "stack");
   }
@@ -3673,7 +3659,7 @@ export default function SetlistPerformanceRoomPage() {
       {/* ========================================================================= */}
       {/* ✅ HEADER: Outside the swipe canvas so it remains perfectly fixed */}
       {/* ========================================================================= */}
-      {!isZenMode && (
+      {true && (
         <LiveHeader
           activeSong={activeSong} activeDisplayKey={activeDisplayKey} currentDriftMs={currentDriftMs}
           localPresenceUser={localPresenceUser} isPlayingFlow={isPlayingFlow} currentBeat={currentBeat}
@@ -3732,9 +3718,67 @@ export default function SetlistPerformanceRoomPage() {
       )}
 
       {/* ========================================================================= */}
-      {/* ✅ DYNAMIC VIEW ROUTER: Sheet (Horizontal), Stack (Vertical), Tracks (Split) */}
+      {/* ✅ DYNAMIC VIEW ROUTER: Sheet, Stack, Tracks, Lyrics                      */}
       {/* ========================================================================= */}
-      {isSimplifiedMode ? (
+      {isLyricsMode ? (
+        <LyricsView
+          songAst={memoizedSongAstTree}
+          sectionTimings={activeSong?.section_timings}
+          currentSectionIndex={currentSectionIndex}
+          activeLineIndex={activeLineIndex}
+          onSelectLine={(targetSectionIndex, targetLineIndex) => {
+            if (!hasCurrentPlaybackAuthority()) {
+              setIsMdLockModalOpen(true);
+              return;
+            }
+            const targetTrackIndex = isPlayingRef.current
+              ? playingTrackIndexRef.current
+              : currentTrackIndexRef.current;
+            const targetSong = isPlayingRef.current
+              ? playingSongRef.current
+              : activeSongRef.current;
+            const targetSections = isPlayingRef.current
+              ? playingSectionsRef.current
+              : sectionsRef.current;
+            const targetAstTree = isPlayingRef.current
+              ? memoizedSetlistAst[targetTrackIndex]?.ast ?? []
+              : astTreeRef.current;
+            if (!targetSong || !targetSections[targetSectionIndex]) return;
+
+            const sectionStartBeat = beatMapRef.current.sectionStartBeats[targetSectionIndex] || 0;
+            const beatInSection = getTimelineLineStartBeat(
+              targetSong.section_timings,
+              targetSections[targetSectionIndex].section_name,
+              targetAstTree[targetSectionIndex]?.lines.length ?? 1,
+              targetLineIndex
+            );
+            const targetAbsoluteBeat = sectionStartBeat + beatInSection;
+            const beatDurationMs = 60000 / (targetSong.tempo || 75);
+            const jumpTime = getGlobalTime() - (targetAbsoluteBeat - sectionStartBeat) * beatDurationMs;
+
+            setExplicitScrubBeat(targetAbsoluteBeat);
+            if (!isPlayingRef.current) {
+              setStoppedLivePosition(targetAbsoluteBeat);
+              if (localPresenceUserRef.current?.isMD) {
+                sendSupabaseBroadcast({ action: "STOP", exactBeat: targetAbsoluteBeat, trackIndex: targetTrackIndex });
+              }
+            } else {
+              executeJumpNow(targetTrackIndex, targetSectionIndex, jumpTime, false, "explicit-jump", targetAbsoluteBeat);
+            }
+            activeLineIndexRef.current = targetLineIndex;
+            setActiveLineIndex(targetLineIndex);
+            if (isPlayingRef.current) {
+              sendSupabaseBroadcast({
+                action: "JUMP",
+                trackIndex: targetTrackIndex,
+                sectionIndex: targetSectionIndex,
+                mdSectionStartTime: jumpTime,
+                exactBeat: targetAbsoluteBeat
+              });
+            }
+          }}
+        />
+      ) : isSimplifiedMode ? (
         <div className="flex-1 w-full h-full relative overflow-hidden bg-surface">
           <SimplifiedStackView
             setlistAst={memoizedSetlistAst.map((item, index) => index === currentTrackIndex ? { ...item, ast: memoizedSongAstTree, displayKey: activeDisplayKey } : item)}
@@ -3818,22 +3862,6 @@ export default function SetlistPerformanceRoomPage() {
       {/* ========================================================================= */}
       {/* ✅ OVERLAYS & MODALS: Locked rigidly to the viewport */}
       {/* ========================================================================= */}
-      {isZenMode && (
-         <>
-           <div
-             ref={zenOverlayRef}
-             className="fixed inset-0 pointer-events-none z-[400000] opacity-0"
-           />
-           <ZenMovableFAB
-             isMD={localPresenceUser?.isMD}
-             isPlayingFlow={isPlayingFlow}
-             onTogglePlay={handleToggleFlowPlaybackState}
-             onOpenSettings={() => setIsSettingsModalOpen(true)}
-             onExitZen={() => setIsZenMode(false)}
-           />
-         </>
-      )}
-
       <SettingsModal
         audioSource={audioSource} onAudioSourceChange={selectAudioSource} isOnline={!localMode} openNoConnectionModal={openNoConnectionModal}
         multitrack={multitrack}
@@ -3858,7 +3886,7 @@ export default function SetlistPerformanceRoomPage() {
         onApplySmcStemPreset={keyboardMidiControls.applySmcStemPreset} midiError={keyboardMidiControls.midiError}
         isSettingsModalOpen={isSettingsModalOpen} setIsSettingsModalOpen={setIsSettingsModalOpen} localPresenceUser={localPresenceUser} onlineUsers={onlineUsers} handleToggleMusicDirectorMode={handleTogglePlaybackAuthority}
         showChords={showChords} setShowChords={setShowChords} chordFormat={chordFormat} setChordFormat={setChordFormat} isSimplifiedMode={isSimplifiedMode} setIsSimplifiedMode={setIsSimplifiedMode} isTracksMode={isTracksMode} setIsTracksMode={setIsTracksMode}
-        isZenMode={isZenMode} setIsZenMode={setIsZenMode}
+        isLyricsMode={isLyricsMode} setIsLyricsMode={setIsLyricsMode}
         metronomeSoundType={metronomeSoundType}
         setMetronomeSoundType={setMetronomeSoundType}
         lineSpacing={lineSpacing} setLineSpacing={setLineSpacing} lyricsFontSize={lyricsFontSize} setLyricsFontSize={setLyricsFontSize}

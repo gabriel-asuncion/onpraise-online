@@ -103,6 +103,7 @@ export default function Sidebar() {
 
   const [assignedSetlists, setAssignedSetlists] = useState<AssignedSetlist[]>([]);
   const [isSetlistDrawerOpen, setIsSetlistDrawerOpen] = useState(false);
+  const [pendingShareCount, setPendingShareCount] = useState(0);
 
   // ✅ SURGICAL FIX: Wrapped in useCallback and added Realtime Postgres Listener
   const fetchAssignments = useCallback(async () => {
@@ -189,6 +190,54 @@ export default function Sidebar() {
 
     return () => { supabase.removeChannel(rosterChannel); };
   }, [fetchAssignments, simulatedUserId, supabase]);
+
+  const fetchPendingPlaylistShares = useCallback(async () => {
+    if (!simulatedUserId || simulatedUserId === "00000000-0000-0000-0000-000000000000") {
+      setPendingShareCount(0);
+      return;
+    }
+    try {
+      const { count, error } = await supabase
+        .from("playlist_shares")
+        .select("id", { count: "exact", head: true })
+        .eq("recipient_id", simulatedUserId)
+        .eq("status", "pending");
+      if (!error) setPendingShareCount(count ?? 0);
+    } catch {
+      // Table may not exist yet before migration runs
+    }
+  }, [simulatedUserId, supabase]);
+
+  useEffect(() => {
+    void fetchPendingPlaylistShares();
+    if (!simulatedUserId || simulatedUserId === "00000000-0000-0000-0000-000000000000") return;
+
+    const shareChannel = supabase
+      .channel(`playlist_shares_${simulatedUserId}`)
+      .on(
+        "postgres_changes",
+        {
+          event: "*",
+          schema: "public",
+          table: "playlist_shares",
+          filter: `recipient_id=eq.${simulatedUserId}`,
+        },
+        () => {
+          void fetchPendingPlaylistShares();
+        },
+      )
+      .subscribe();
+
+    const handleLocalRefresh = () => {
+      void fetchPendingPlaylistShares();
+    };
+    window.addEventListener("onpraise-library-shares-updated", handleLocalRefresh);
+
+    return () => {
+      window.removeEventListener("onpraise-library-shares-updated", handleLocalRefresh);
+      void supabase.removeChannel(shareChannel);
+    };
+  }, [fetchPendingPlaylistShares, simulatedUserId, supabase]);
 
   const handleSetlistClick = (e: React.MouseEvent) => {
     e.preventDefault();
@@ -451,12 +500,19 @@ export default function Sidebar() {
     setIsSavingSchedule(false);
   }
 
-  const navItems = [
+  const navItems: Array<{
+    icon: string;
+    label: string;
+    href?: string;
+    activePattern?: string;
+    isAction?: boolean;
+    isLibrary?: boolean;
+  }> = [
     { icon: "home", label: "Home", href: "/dashboard", activePattern: "/dashboard" },
     { icon: "music_note", label: "Songs", href: "/songs", activePattern: "/songs" },
     { icon: "playlist_play", label: "Setlist", isAction: true },
     { icon: "group", label: "Team", href: "/events", activePattern: "/events" },
-    { icon: "person", label: "Account", isAccount: true },
+    { icon: "library_music", label: "Library", href: "/library", activePattern: "/library", isLibrary: true },
   ];
 
   return (
@@ -468,10 +524,8 @@ export default function Sidebar() {
           </Link>
           <div className="flex flex-col items-center gap-4 w-full px-2">
             {navItems.map((item) => {
-              const isActive = item.isAccount
-                ? isAccountModalOpen
-                : item.isAction 
-                ? (pathname.includes("/events/") || pathname.includes("/setlists")) 
+              const isActive = item.isAction
+                ? (pathname.includes("/events/") || pathname.includes("/setlists"))
                 : (item.label === "Team" ? pathname === "/events" : pathname.startsWith(item.activePattern!));
 
               const btnClass = `w-12 h-12 rounded-xl flex items-center justify-center transition-all duration-150 relative cursor-pointer ${
@@ -488,27 +542,35 @@ export default function Sidebar() {
                       {assignedSetlists.length}
                     </span>
                   )}
+                  {item.isLibrary && pendingShareCount > 0 && (
+                    <span className="absolute -top-1.5 -right-1.5 text-[9px] font-black min-w-4 h-4 px-1 rounded-full flex items-center justify-center shadow-sm border border-surface-container-lowest bg-error text-on-error">
+                      {pendingShareCount > 9 ? "9+" : pendingShareCount}
+                    </span>
+                  )}
                 </>
               );
 
-              if (item.isAccount) {
-                return (
-                  <button
-                    key={item.label}
-                    type="button"
-                    onClick={() => void openAccountModal()}
-                    className={btnClass}
-                    aria-label="Account"
-                    title="Account"
-                  >
-                    {content}
-                  </button>
-                );
-              }
-              if (item.isAction) return <button key={item.label} onClick={handleSetlistClick} className={btnClass}>{content}</button>;
-              return <Link key={item.href} href={item.href!} className={btnClass}>{content}</Link>;
+              if (item.isAction) return <button key={item.label} onClick={handleSetlistClick} className={btnClass} title={item.label}>{content}</button>;
+              return <Link key={item.href} href={item.href!} className={btnClass} title={item.label}>{content}</Link>;
             })}
           </div>
+        </div>
+
+        {/* Desktop & Tablet Bottom Account Trigger */}
+        <div className="pb-6 w-full px-2 flex justify-center">
+          <button
+            type="button"
+            onClick={() => void openAccountModal()}
+            className={`w-12 h-12 rounded-xl flex items-center justify-center transition-all duration-150 relative cursor-pointer ${
+              isAccountModalOpen
+                ? "bg-surface-container-high text-primary border border-outline-variant/30 scale-100 shadow-sm"
+                : "bg-transparent text-on-surface-variant hover:bg-surface-bright hover:text-on-surface hover:scale-105 border border-transparent"
+            }`}
+            aria-label="Account"
+            title="Account"
+          >
+            <span className="material-symbols-outlined text-[24px]">person</span>
+          </button>
         </div>
       </aside>
 
@@ -530,10 +592,8 @@ export default function Sidebar() {
         {/* Navigation Icons Row (Explicitly 68px tall) */}
         <div className="flex items-center justify-around h-[68px] px-2 relative z-0">
           {navItems.map((item) => {
-            const isActive = item.isAccount
-              ? isAccountModalOpen
-              : item.isAction 
-              ? (pathname.includes("/events/") || pathname.includes("/setlists")) 
+            const isActive = item.isAction
+              ? (pathname.includes("/events/") || pathname.includes("/setlists"))
               : (item.label === "Team" ? pathname === "/events" : pathname.startsWith(item.activePattern!));
               
             const btnClass = `flex flex-1 min-w-0 max-w-[76px] flex-col items-center justify-center h-[52px] px-1 rounded-xl transition-all border cursor-pointer ${
@@ -549,24 +609,16 @@ export default function Sidebar() {
                       {assignedSetlists.length}
                     </span>
                   )}
+                  {item.isLibrary && pendingShareCount > 0 && (
+                    <span className="absolute -top-1.5 -right-2 text-[9px] font-black min-w-[18px] h-[18px] px-1 rounded-full flex items-center justify-center border-2 border-[#111113] shadow-sm bg-error text-on-error">
+                      {pendingShareCount > 9 ? "9+" : pendingShareCount}
+                    </span>
+                  )}
                 </div>
                 <span className="font-label-sm text-[10px]">{item.label}</span>
               </>
             );
 
-            if (item.isAccount) {
-              return (
-                <button
-                  key={item.label}
-                  type="button"
-                  onClick={() => void openAccountModal()}
-                  className={btnClass}
-                  aria-label="Account"
-                >
-                  {content}
-                </button>
-              );
-            }
             if (item.isAction) return <button key={item.label} onClick={handleSetlistClick} className={btnClass}>{content}</button>;
             return <Link key={item.href} href={item.href!} className={btnClass}>{content}</Link>;
           })}

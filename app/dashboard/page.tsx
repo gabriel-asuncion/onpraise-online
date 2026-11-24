@@ -637,6 +637,15 @@ export default function DashboardPage() {
               <span className="font-label-sm text-[11px] text-on-surface-variant leading-tight">Home</span>
             </div>
           </div>
+
+          <button
+            type="button"
+            onClick={() => window.dispatchEvent(new CustomEvent("onpraise-open-account"))}
+            aria-label="Account"
+            className="md:hidden w-9 h-9 rounded-full bg-surface-container-highest border border-outline-variant/30 flex items-center justify-center text-on-surface active:scale-95 transition-transform cursor-pointer"
+          >
+            <span className="material-symbols-outlined text-[20px]">person</span>
+          </button>
         </div>
       </header>
 
@@ -691,10 +700,10 @@ export default function DashboardPage() {
             {/* Metrics Bar */}
             <div className="mt-3 rounded-xl bg-surface-container border border-outline-variant/20 flex items-stretch overflow-hidden shadow-sm relative z-10 divide-x divide-outline-variant/10">
               <button 
-                onClick={() => { setBookmarkSearchQuery(""); setIsBookmarksModalOpen(true); }}
+                onClick={() => router.push("/library")}
                 className="flex-1 py-3 px-2 flex flex-col items-center justify-center hover:bg-surface-container-high transition-colors cursor-pointer"
               >
-                <span className="text-[9px] font-black uppercase tracking-[0.1em] text-cyan-400 mb-0.5">Saved</span>
+                <span className="text-[9px] font-black uppercase tracking-[0.1em] text-cyan-400 mb-0.5">Library</span>
                 <span className="text-[12px] font-bold text-white tracking-tight">{bookmarkedSongIds.length} Bookmarked</span>
               </button>
               
