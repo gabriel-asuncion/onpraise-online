@@ -7,11 +7,13 @@ import { useEngine } from "../context/EngineContext";
 import { getAllSongs } from "../../utils/supabase/actions";
 import PageSkeleton from '../../components/PageSkeleton';
 import OfflineSongButton from "../../components/OfflineSongButton";
+import FloatingActionMenu from "../../components/FloatingActionMenu";
 import { captureOfflineGeneration, getOfflineSongs, getSongIndex, saveSongIndex } from "../../lib/offline-db";
 import { getAllSongIdsWithStems } from "../../lib/offline-audio";
 import { useOnlineStatus } from "../context/NetworkContext";
+import SongContentTypeBadge from "../../components/SongContentTypeBadge";
 
-import { getSongContentType, SongContentType } from "../setlists/[id]/live/utils/setlist-helpers";
+import { getSongContentType } from "../setlists/[id]/live/utils/setlist-helpers";
 import {
   extractYouTubeVideoId,
   suggestSongFromYouTubeTitle,
@@ -41,39 +43,6 @@ const QUICK_FILTERS = [
   { id: "bookmarked", label: "Bookmarked", count: true },
   { id: "pending", label: "Pending Review", count: true }
 ];
-
-const ContentTypeBadge = ({ type }: { type: SongContentType }) => {
-  if (type === "Empty") return null;
-
-  let colorClasses = "bg-surface-container-highest text-on-surface-variant border-outline-variant/30"; 
-
-  if (type === "Chords + Lyrics") {
-    colorClasses = "bg-tertiary-container text-on-tertiary border-tertiary/20";
-  } else if (type === "Chords") {
-    colorClasses = "bg-surface-container-highest text-on-surface-variant border-outline-variant/30";
-  } else if (type === "Lyrics") {
-    colorClasses = "bg-secondary-container text-on-secondary-container border-secondary/20";
-  }
-
-  return (
-    <span className={`h-5 px-2 rounded-full text-[8px] font-black uppercase tracking-widest inline-flex items-center justify-center gap-1 border shadow-sm ${colorClasses}`}>
-      {type === "Chords + Lyrics" && (
-        <span className="flex items-center gap-0.5">
-          <span className="material-symbols-outlined leading-none" style={{ fontSize: '11px' }}>music_note</span>
-          <span className="text-[8px] leading-none opacity-60">+</span>
-          <span className="material-symbols-outlined leading-none" style={{ fontSize: '11px' }}>subject</span>
-        </span>
-      )}
-      {type === "Chords" && (
-        <span className="material-symbols-outlined leading-none" style={{ fontSize: '11px' }}>music_note</span>
-      )}
-      {type === "Lyrics" && (
-        <span className="material-symbols-outlined leading-none" style={{ fontSize: '11px' }}>subject</span>
-      )}
-      <span className="leading-none pt-px">{type === "Chords + Lyrics" ? "Chords + Lyrics" : type}</span>
-    </span>
-  );
-};
 
 export default function SongsListPage() {
   const supabase = createClient();
@@ -255,8 +224,6 @@ export default function SongsListPage() {
   }, [isYtDropdownOpen]);
 
   const pendingSongsCount = allDatabaseSongs.filter(song => song.approval_status === 'pending').length;
-  // ✅ SURGICAL ADDITION: Calculate how many songs the current user owns
-  const userSubmittedSongsCount = allDatabaseSongs.filter(song => song.created_by === simulatedUserId).length;
 
   const loadSongsData = async () => {
     const generation = captureOfflineGeneration();
@@ -682,59 +649,13 @@ export default function SongsListPage() {
   }
 
   return (
-  <div className="h-[100dvh] w-full overflow-hidden flex flex-col relative bg-surface font-sans text-on-surface">
+  <div className="h-full w-full overflow-hidden flex flex-col relative bg-surface font-sans text-on-surface">
     {offlineLoadError && <p role="alert" className="bg-red-950 p-3 text-center text-sm text-red-200">{offlineLoadError}</p>}
 
     {/* ========================================= */}
     {/* 1. TOP NAV & QUICK FILTERS                */}
     {/* ========================================= */}
-    <section className="px-4 pt-safe flex flex-col gap-3 bg-surface z-50 shrink-0 border-b border-outline-variant/30 pb-3">
-      
-      {/* Header Controls */}
-      <div className="flex items-center justify-between gap-3 mt-4">
-        <div className="flex items-center gap-3">
-          {canEditLibrary && (
-            <button 
-              onClick={openSongImport}
-              aria-disabled={!isOnline}
-              className={`w-10 h-10 rounded-full bg-primary-container text-on-primary flex items-center justify-center shadow-lg active:scale-95 transition-transform cursor-pointer border border-primary/20 ${!isOnline ? "opacity-50 cursor-not-allowed" : ""}`}
-            >
-              <span className="material-symbols-outlined text-[24px]">add</span>
-            </button>
-          )}
-          <div className="flex flex-col">
-            <h1 className="text-[20px] font-extrabold tracking-tight leading-tight">Songs</h1>
-            <span className="font-label-sm text-[11px] text-on-surface-variant">{allDatabaseSongs.length} Songs in library</span>
-          </div>
-        </div>
-
-        {/* ✅ SURGICAL FIX: Stacked Action Buttons */}
-        <div className="flex flex-col items-end shrink-0">
-          {canApproveSongs && pendingSongsCount > 0 && (
-            <button 
-              onClick={() => router.push("/songs/approvals")}
-              className="flex items-center gap-2 hover:bg-secondary/10 rounded-lg transition-colors cursor-pointer"
-            >
-              <span className="w-1.5 h-1.5 rounded-full bg-secondary animate-pulse shadow-[0_0_8px_rgba(204,251,241,0.6)]"></span>
-              <span className="font-bold text-[8px] uppercase tracking-widest text-secondary">{pendingSongsCount} Review</span>
-              <span className="material-symbols-outlined !text-[16px] text-outline">chevron_right</span>
-            </button>
-          )}
-
-          {/* ✅ The new Personal Dashboard button only appears if they've submitted something! */}
-          {userSubmittedSongsCount > 0 && (
-            <button 
-              onClick={() => router.push("/songs/pending")}
-              className="flex items-center gap-2 bg-primary-container/10 hover:bg-primary-container/20 transition-colors cursor-pointer shadow-sm"
-            >
-              {/* <span className="material-symbols-outlined text-[12px] text-primary">dashboard</span> */}
-              <span className="font-bold text-[9px] uppercase tracking-widest text-primary">Song Dashboard</span>
-              <span className="material-symbols-outlined !text-[16px] text-primary">chevron_right</span>
-            </button>
-          )}
-        </div>
-      </div>
-
+    <section className="px-4 pt-3 flex flex-col gap-3 bg-surface z-50 shrink-0 border-b border-outline-variant/30 pb-3">
       {/* Search Input Well & Command Interceptor */}
       <div className="relative w-full mt-1 flex flex-col overflow-visible">
         
@@ -942,7 +863,7 @@ export default function SongsListPage() {
                     Global
                   </span>
                 )}
-                <ContentTypeBadge type={contentType} />
+                <SongContentTypeBadge type={contentType} />
 
                 {song.approval_status === 'pending' && (
                   <span className="h-5 inline-flex items-center justify-center gap-1 px-2 rounded-full bg-error/10 text-error text-[8px] font-black uppercase tracking-widest border border-error/20 shadow-sm">
@@ -1112,6 +1033,31 @@ export default function SongsListPage() {
         )}
       </div>
     </main>
+
+    <FloatingActionMenu
+      label="Open song actions"
+      actions={[
+        ...(canEditLibrary ? [{
+          label: "Add Song",
+          icon: "music_note",
+          onClick: openSongImport,
+          disabled: !isOnline,
+        }] : []),
+        {
+          label: "Pending",
+          icon: "schedule",
+          onClick: () => router.push("/songs/pending"),
+        },
+        ...(canApproveSongs ? [{
+          label: "Approvals",
+          icon: "task_alt",
+          onClick: () => router.push("/songs/approvals"),
+          badge: pendingSongsCount > 0
+            ? <span className="min-w-5 h-5 px-1 rounded-full bg-secondary text-on-secondary flex items-center justify-center text-[9px]">{pendingSongsCount}</span>
+            : undefined,
+        }] : []),
+      ]}
+    />
 
     {/* ✅ SURGICAL ADDITION: Unverified Song Warning Modal */}
     {pendingWarningSongId && (

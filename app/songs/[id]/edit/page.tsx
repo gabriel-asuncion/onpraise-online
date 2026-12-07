@@ -1150,8 +1150,8 @@ function SongEditContent() {
   const stemChannelsRef = useRef<EditorStemChannelRow[]>([]);
   stemChannelsRef.current = stemChannels;
   const [hasLocalStems, setHasLocalStems] = useState(false);
-  const [stemsMasterVolume, setStemsMasterVolume] = useState(1);
-  const [isStemMasterMuted, setIsStemMasterMuted] = useState(false);
+  const [stemsMasterVolume] = useState(1);
+  const [isStemMasterMuted] = useState(false);
   const [folderState, setFolderState] = useState<"unlinked" | "reconnect" | "ready">("unlinked");
   const [folderName, setFolderName] = useState<string | null>(null);
   const [stemsBusy, setStemsBusy] = useState(false);
@@ -1188,10 +1188,15 @@ function SongEditContent() {
       }
 
       const saved = await getSongAudioStems(ownerId, activeStemSongId);
-      const folderFiles =
-        handle && editingSongId !== "new"
-          ? await findSongAudioFiles(handle, activeStemSongId, formTitleRef.current, formArtistRef.current)
-          : [];
+      let folderFiles: Awaited<ReturnType<typeof findSongAudioFiles>> = [];
+      if (handle && editingSongId !== "new") {
+        try {
+          folderFiles = await findSongAudioFiles(handle, activeStemSongId, formTitleRef.current, formArtistRef.current);
+        } catch (folderErr) {
+          console.warn("Could not scan linked stems folder; using cached stems.", folderErr);
+          folderFiles = [];
+        }
+      }
       if (revision !== stemLoadRevisionRef.current) return;
 
       const previous = new Map(stemChannelsRef.current.map((ch) => [ch.stem.stemId, ch]));
@@ -1702,43 +1707,6 @@ function SongEditContent() {
   }, [ytPlaying]);
 
   const [isPlayerExpanded, setIsPlayerExpanded] = useState(false);
-  const [playerDragY, setPlayerDragY] = useState(0);
-  const isPlayerDraggingRef = useRef(false);
-  const playerDragStartYRef = useRef(0);
-
-  const handlePlayerPointerDown = (e: React.PointerEvent) => {
-    const target = e.target as HTMLElement;
-    if (target.tagName === 'INPUT' || target.closest('button')) return;
-    
-    isPlayerDraggingRef.current = true;
-    playerDragStartYRef.current = e.clientY;
-    target.setPointerCapture(e.pointerId);
-  };
-
-  const handlePlayerPointerMove = (e: React.PointerEvent) => {
-    if (!isPlayerDraggingRef.current) return;
-    const deltaY = e.clientY - playerDragStartYRef.current;
-    
-    if (isPlayerExpanded && deltaY > 0) {
-      setPlayerDragY(deltaY);
-    }
-  };
-
-  const handlePlayerPointerUp = (e: React.PointerEvent) => {
-    if (!isPlayerDraggingRef.current) return;
-    isPlayerDraggingRef.current = false;
-    (e.target as HTMLElement).releasePointerCapture(e.pointerId);
-
-    const deltaY = e.clientY - playerDragStartYRef.current;
-
-    if (!isPlayerExpanded) {
-      if (Math.abs(deltaY) < 10) setIsPlayerExpanded(true); 
-    } else {
-      if (deltaY > 60) setIsPlayerExpanded(false); 
-    }
-
-    setPlayerDragY(0); 
-  };
 
   function formatTime(seconds: number) {
   if (!seconds || isNaN(seconds)) return "0:00";
@@ -1854,8 +1822,6 @@ function formatTimeWithMs(seconds: number) {
   const [isAddNotesModeActive, setIsAddNotesModeActive] = useState(false); 
 
   const [wheelState, setWheelState] = useState<{isOpen: boolean, x: number, y: number, sectionType: string, lineIdx: number, wordIdx: number, mode: "full"|"left"|"right"} | null>(null);
-  const holdTimerRef = useRef<NodeJS.Timeout | null>(null);
-  const holdStartPosRef = useRef({ x: 0, y: 0 });
   const justClosedWheelRef = useRef(0);
 
   const handleWheelSelect = (chordObj: { root: string, suffix: string }) => {
@@ -1919,8 +1885,7 @@ function formatTimeWithMs(seconds: number) {
   const [chordTargetCoordinate, setChordTargetCoordinate] = useState<{ sectionType: string; lineIdx: number; wordIdx: number } | null>(null);
   const [notesTargetCoordinate, setNotesTargetCoordinate] = useState<{ sectionType: string; lineIdx: number } | null>(null); 
 
-  const [selectedChordRoot, setSelectedChordRoot] = useState("G");
-  const [customChordInputValue, setCustomChordInputValue] = useState("G");
+  const [, setCustomChordInputValue] = useState("G");
   const [customCommentInputValue, setCustomCommentInputValue] = useState("");
 
   const [isImportModalOpen, setIsImportModalOpen] = useState(false);
@@ -2558,8 +2523,6 @@ function formatTimeWithMs(seconds: number) {
       window.removeEventListener('popstate', handlePopState);
     };
   }, [hasUnsavedChanges]);
-
-  const activeScaleDiatonicDeck = useMemo(() => getDiatonicDeckForKey(formKey || "G"), [formKey]);
 
   const getSectionEffectiveKey = useCallback((sectionType?: string | null): string => {
     const baseKey = formKey || "G";
@@ -3584,42 +3547,6 @@ function formatTimeWithMs(seconds: number) {
     setDragOverStructureIndex(null);
   };
 
-  const executeChordInjectionAtIndex = (injectedTokenStr: string) => {
-    if (!chordTargetCoordinate) return;
-    const { sectionType, lineIdx, wordIdx = 0 } = chordTargetCoordinate;
-    const cleanInput = injectedTokenStr.trim();
-    let bracketedTag = cleanInput !== "" ? ((cleanInput.startsWith("[") && cleanInput.endsWith("]")) ? cleanInput : `[${cleanInput}]`) : "";
-
-    setHasUnsavedChanges(true);
-    setFormSections(prev => prev.map(sec => {
-      if (sec.type !== sectionType) return sec;
-      const lines = sec.content.split("\n");
-      let currentLine = lines[lineIdx] || "";
-      const matchCount = (currentLine.match(/(?:\[[^\]]+\]|\{\s*[^\}]+\s*\}|\S)+/g) || []).length;
-
-      if (wordIdx === -1) {
-          currentLine = `${bracketedTag} ${currentLine}`.trim();
-      } else if (wordIdx === -2) {
-          currentLine = bracketedTag;
-      } else if (wordIdx >= matchCount) {
-          currentLine = `${currentLine} ${bracketedTag}`.trim();
-      } else {
-          let realWordCounter = 0;
-          currentLine = currentLine.replace(/(?:\[[^\]]+\]|\{\s*[^\}]+\s*\}|\S)+/g, (match) => {
-            if (realWordCounter === wordIdx) { 
-              realWordCounter++; 
-              return `${bracketedTag}${match.replace(/\[[^\]]+\]/g, "").replace(/\{[^\}]+\}/g, "")}`; 
-            }
-            realWordCounter++; return match;
-          });
-      }
-      lines[lineIdx] = currentLine;
-      return { ...sec, content: lines.join("\n") };
-    }));
-    setChordTargetCoordinate(null); 
-    setCustomChordInputValue("");
-  };
-
   const executeChordPickerConfirm = () => {
     if (!chordPickerConfig.sectionType || chordPickerConfig.lineIdx === -1) return;
 
@@ -3714,23 +3641,6 @@ function formatTimeWithMs(seconds: number) {
     } else {
       setStagedChordsText(prev => prev + modifier);
     }
-  };
-
-  const executeLineCommentInjection = (injectedCommentStr: string) => {
-    if (!notesTargetCoordinate) return;
-    const { sectionType, lineIdx } = notesTargetCoordinate;
-    const cleanInput = injectedCommentStr.trim();
-    let taggedComment = cleanInput !== "" ? ((cleanInput.startsWith("{") && cleanInput.endsWith("}")) ? cleanInput : `{${cleanInput}}`) : "";
-
-    setHasUnsavedChanges(true);
-    setFormSections(prev => prev.map(sec => {
-      if (sec.type !== sectionType) return sec;
-      const lines = sec.content.split("\n");
-      lines[lineIdx] = (lines[lineIdx] || "").replace(/\{[^\}]+\}/g, "").trim() + (taggedComment ? ` ${taggedComment}` : "");
-      return { ...sec, content: lines.join("\n") };
-    }));
-    setNotesTargetCoordinate(null); 
-    setCustomCommentInputValue("");
   };
 
   const handleOpenImportModal = () => {
@@ -4542,7 +4452,6 @@ function formatTimeWithMs(seconds: number) {
     openTimelineSectionPicker,
   ]);
   const filteredThemeCatalogSuggestions = CHRISTIAN_THEMES_PRESETS.filter(th => th.toLowerCase().includes(themeInputSearchValue.toLowerCase()) && !formThemes.includes(th));
-  const isCommentInputBlank = customCommentInputValue.trim() === "";
 
   const isAnySectionMismatchedAcrossModal = formSections.some((checkSec) => {
     if (checkSec.type.toLowerCase().startsWith("spacer")) return false; 
@@ -5437,16 +5346,21 @@ function formatTimeWithMs(seconds: number) {
                     <div className="flex items-center gap-1 bg-surface-container p-1 rounded-2xl border border-outline-variant/30">
                       <button
                         type="button"
-                        onClick={() => switchAudioSource("local")}
-                        className={`flex-1 py-2.5 px-3 rounded-xl text-[10px] font-black uppercase tracking-wider cursor-pointer transition-all ${
+                        disabled={stemChannels.length === 0 && !hasLocalStems}
+                        onClick={() => {
+                          switchAudioSource("local");
+                          if (hasLocalStems && !ytPlaying) {
+                            handleTogglePlayback();
+                          }
+                        }}
+                        className={`flex-1 py-2.5 px-3 rounded-xl text-[10px] font-black uppercase tracking-wider cursor-pointer transition-all disabled:opacity-45 disabled:cursor-not-allowed ${
                           audioSource === "local"
                             ? "bg-[#2563eb] text-white shadow-[0_0_16px_rgba(37,99,235,0.4)]"
                             : "text-on-surface-variant hover:text-on-surface"
                         }`}
                       >
                         Local / Stems ({stemChannels.length})
-                      </button>
-                      <button
+                      </button>                      <button
                         type="button"
                         onClick={() =>
                           isOnline ? switchAudioSource("youtube") : openNoConnectionModal("YouTube playback")
@@ -5654,8 +5568,15 @@ function formatTimeWithMs(seconds: number) {
                           })}
                         </div>
 
-                        {/* Individual Stem Files List */}
-                        <div className="divide-y divide-outline-variant/20 rounded-xl border border-outline-variant/25 bg-surface-container-low overflow-hidden">
+                        {/* Individual Stem Files List (Collapsible) */}
+                        <details className="group rounded-xl border border-outline-variant/25 bg-surface-container-low overflow-hidden">
+                          <summary className="flex items-center justify-between gap-2 px-3 py-2 text-[10px] font-black uppercase tracking-wider text-on-surface-variant hover:text-on-surface cursor-pointer list-none select-none">
+                            <span>Stem Files ({stemChannels.length})</span>
+                            <span className="material-symbols-outlined !text-[16px] transition-transform group-open:rotate-180">
+                              expand_more
+                            </span>
+                          </summary>
+                          <div className="divide-y divide-outline-variant/20 border-t border-outline-variant/20">
                           {stemChannels.map((ch) => (
                             <div key={ch.stem.stemId} className="flex items-center justify-between gap-2 px-3 py-2">
                               <span className="text-xs font-bold text-on-surface truncate flex-1">{ch.stem.label}</span>
@@ -5679,8 +5600,7 @@ function formatTimeWithMs(seconds: number) {
                               >
                                 {EDITOR_STEM_ROLE_OPTIONS.map((opt) => (
                                   <option key={opt.value} value={opt.value}>
-                                    {opt.label}
-                                  </option>
+                                    {opt.label}                                  </option>
                                 ))}
                               </select>
                               <button
@@ -5700,10 +5620,10 @@ function formatTimeWithMs(seconds: number) {
                               </button>
                             </div>
                           ))}
-                        </div>
+                          </div>
+                        </details>
                       </div>
-                    )}
-                  </div>
+                    )}                  </div>
 
                 </div>
               </div>
@@ -5764,32 +5684,6 @@ function formatTimeWithMs(seconds: number) {
                 const totalManualLineBeats = currentLinesMetrics.reduce((sum, l) => sum + l.beats, 0);
                 const totalManualAbsoluteBeats = (totalManualLineMeasures * 4) + totalManualLineBeats;
                 const isSectionMismatched = totalLines > 0 && totalManualAbsoluteBeats !== masterTotalAbsoluteBeats;
-
-                const handleAdjustLineMetricValue = (lineIdx: number, field: "measures" | "beats", delta: number) => {
-                  const currentVal = currentLinesMetrics[lineIdx][field];
-                  const proposedVal = Math.max(0, currentVal + delta);
-                  if (field === "beats" && proposedVal > 3) return;
-
-                  setHasUnsavedChanges(true);
-                  setLineOverrides(prev => {
-                    const prevOverrides = prev || {};
-                    const sectionMap = { ...(prevOverrides[sec.type] || {}) };
-                    processedLines.forEach((line, currentIdx) => {
-                      if (!line.cleanText) return;
-                      const lineOrdinal = lyricLineIndices.indexOf(currentIdx);
-                      if (sectionMap[currentIdx] === undefined) {
-                        sectionMap[currentIdx] = {
-                          measures: autoSpreadMeasures + (lineOrdinal < remainderMeasures ? 1 : 0),
-                          beats: autoSpreadBeats + (lineOrdinal < remainderBeats ? 1 : 0)
-                        };
-                      } else {
-                        sectionMap[currentIdx] = { ...sectionMap[currentIdx] };
-                      }
-                    });
-                    sectionMap[lineIdx] = { ...sectionMap[lineIdx], [field]: proposedVal };
-                    return { ...prevOverrides, [sec.type]: sectionMap };
-                  });
-                };
 
                 return (
                   <div id={`song-content-section-${sec.id}`} key={sec.id} className={`border rounded-xl p-3.5 space-y-2 relative transition-all shadow-sm ${isRealtimePreviewActive && isSectionMismatched ? "bg-error/10 border-error/30 ring-4 ring-error/5" : "bg-surface-container-low border-outline-variant/30"}`}>

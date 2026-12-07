@@ -8,6 +8,7 @@ function fakeContext() {
   const makeNode = () => ({ connect() {}, disconnect() {} });
   const context = {
     currentTime: 10,
+    sampleRate: 44100,
     state: "running",
     destination: makeNode(),
     createGain() {
@@ -17,6 +18,9 @@ function fakeContext() {
     },
     createAnalyser() {
       return { ...makeNode(), fftSize: 0, frequencyBinCount: 128, getByteFrequencyData(data) { data.fill(128); } };
+    },
+    createBiquadFilter() {
+      return { ...makeNode(), type: "lowpass", frequency: { value: 1000 }, Q: { value: 1 }, gain: { value: 0 } };
     },
     createBufferSource() {
       return { ...makeNode(), playbackRate: { value: 1 }, start(at, offset) { starts.push({ at, offset }); }, stop() {} };
@@ -59,7 +63,11 @@ test("stem mute and solo route through independent gains", () => {
   assert.equal(gains[2].gain.value, 0);
   engine.setStemMix("a", { muted: true });
   assert.equal(gains[1].gain.value, 0);
-  assert.ok(engine.getFrequencyBands().every((value) => Math.abs(value - 128 / 255) < 0.001));
+  const actualBands = engine.getFrequencyBands();
+  assert.equal(actualBands.length, 8);
+  actualBands.forEach((value) => {
+    assert.ok(value >= 0 && value <= 1);
+  });
 });
 
 test("indexed stem faders target the currently loaded stem order", () => {

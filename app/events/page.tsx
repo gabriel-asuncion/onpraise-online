@@ -1,9 +1,9 @@
 "use client";
 
-import { useEffect, useState, useMemo } from "react";
+import { useEffect, useState, useMemo, useRef } from "react";
 import { useRouter } from "next/navigation";
 import { createClient } from "../../utils/supabase/client";
-import Link from "next/link"; 
+import FloatingActionMenu from "../../components/FloatingActionMenu";
 import { useEngine } from "../context/EngineContext";
 import { getUserTeam, getAllProfiles } from "../../utils/supabase/actions";
 import PageSkeleton from '../../components/PageSkeleton';
@@ -29,11 +29,19 @@ interface DBProfile {
 }
 
 const SERVICE_TYPE_PRESETS = ["Midweek Service", "Divine Service", "Camp", "Concert", "Fellowship"];
+const EVENT_KEYWORD_SUGGESTIONS = [
+  { token: ":participant:", hint: "Filter by an assigned team member" },
+  { token: ":service:", hint: "Filter by service preset" },
+  { token: ":date-from:", hint: "Start date in YYYY-MM-DD format" },
+  { token: ":date-to:", hint: "End date in YYYY-MM-DD format" },
+  { token: ":status:", hint: "Filter by Active or Inactive" },
+];
 
 export default function EventsManagerPage() {
   const supabase = createClient();
   const router = useRouter();
-  
+  const searchInputRef = useRef<HTMLInputElement>(null);
+
   const { activeRole, userTeamId } = useEngine();
 
   const [team, setTeam] = useState<any>(null);
@@ -42,16 +50,14 @@ export default function EventsManagerPage() {
   const [allProfiles, setAllProfiles] = useState<DBProfile[]>([]);
   const [loading, setLoading] = useState(true);
 
-  // Accordion Toggle Interface Controller State
-  const [isFiltersOpen, setIsFiltersOpen] = useState(false);
-
   // Advanced Matrix Filtering States
   const [searchQuery, setSearchQuery] = useState("");
   const [filterServiceType, setFilterServiceType] = useState("All");
   const [filterStartDate, setFilterStartDate] = useState("");
   const [filterEndDate, setFilterEndDate] = useState("");
-  const [filterParticipantUserId, setFilterParticipantUserId] = useState("All");
-  const [filterPlanStatus, setFilterPlanStatus] = useState("Active");
+  const [filterParticipantQuery, setFilterParticipantQuery] = useState("");
+  const [filterPlanStatus, setFilterPlanStatus] = useState("All");
+  const [editingFilter, setEditingFilter] = useState<string | null>(null);
 
   // Create Event Modal States
   const [isCreateModalOpen, setIsCreateModalOpen] = useState(false);
@@ -80,10 +86,10 @@ export default function EventsManagerPage() {
       filterServiceType !== "All" ||
       filterStartDate !== "" ||
       filterEndDate !== "" ||
-      filterParticipantUserId !== "All" ||
+      filterParticipantQuery !== "" ||
       filterPlanStatus !== "All"
     );
-  }, [searchQuery, filterServiceType, filterStartDate, filterEndDate, filterParticipantUserId, filterPlanStatus]);
+  }, [searchQuery, filterServiceType, filterStartDate, filterEndDate, filterParticipantQuery, filterPlanStatus]);
 
   async function loadEventsData() {
     try {
@@ -102,10 +108,10 @@ export default function EventsManagerPage() {
       const { data: records, error } = await query;
       if (!error && records) setEvents(records);
 
-      const { data: globalRoster } = await supabase
-        .from("team_members")
+      const { data: eventRoster } = await supabase
+        .from("event_rosters")
         .select("id, event_id, user_id, role");
-      if (globalRoster) setRosterAllocations(globalRoster as TeamMemberRow[]);
+      if (eventRoster) setRosterAllocations(eventRoster as TeamMemberRow[]);
 
       const profilesData = await getAllProfiles();
       if (profilesData) setAllProfiles(profilesData as DBProfile[]);
@@ -190,13 +196,19 @@ export default function EventsManagerPage() {
     const computedStatus = isPlanExpired ? "Inactive" : "Active";
 
     if (searchQuery && !evt.title.toLowerCase().includes(searchQuery.toLowerCase())) return false;
-    if (filterServiceType !== "All" && evt.service_type !== filterServiceType) return false;
+    if (filterServiceType !== "All" && evt.service_type?.toLowerCase() !== filterServiceType.toLowerCase()) return false;
     if (filterStartDate && cleanEvtDate < filterStartDate) return false;
     if (filterEndDate && cleanEvtDate > filterEndDate) return false;
 
-    if (filterParticipantUserId !== "All") {
+    if (filterParticipantQuery.trim()) {
+      const participantQuery = filterParticipantQuery.trim().toLowerCase();
+      const matchingUserIds = new Set(
+        allProfiles
+          .filter(profile => profile.full_name?.toLowerCase().includes(participantQuery))
+          .map(profile => profile.id),
+      );
       const isUserAssignedToThisEvent = rosterAllocations.some(
-        member => member.event_id === evt.id && member.user_id === filterParticipantUserId
+        member => member.event_id === evt.id && matchingUserIds.has(member.user_id),
       );
       if (!isUserAssignedToThisEvent) return false;
     }
@@ -204,15 +216,129 @@ export default function EventsManagerPage() {
     if (filterPlanStatus !== "All" && computedStatus !== filterPlanStatus) return false;
 
     return true;
+  }).sort((left, right) => {
+    const leftDate = left.event_date ? left.event_date.split("T")[0] : "";
+    const rightDate = right.event_date ? right.event_date.split("T")[0] : "";
+    const leftIsActive = leftDate >= currentSystemDateString;
+    const rightIsActive = rightDate >= currentSystemDateString;
+
+    if (leftIsActive !== rightIsActive) return leftIsActive ? -1 : 1;
+    return rightDate.localeCompare(leftDate);
   });
+
+  const getFilterValue = (filterKey: string) => {
+    if (filterKey === "participant") return filterParticipantQuery;
+    if (filterKey === "service") return filterServiceType === "All" ? "" : filterServiceType;
+    if (filterKey === "date-from") return filterStartDate;
+    if (filterKey === "date-to") return filterEndDate;
+    if (filterKey === "status") return filterPlanStatus === "All" ? "" : filterPlanStatus;
+    return "";
+  };
+
+  const setFilterValue = (filterKey: string, value: string) => {
+    if (filterKey === "participant") setFilterParticipantQuery(value);
+    else if (filterKey === "service") setFilterServiceType(value || "All");
+    else if (filterKey === "date-from") setFilterStartDate(value);
+    else if (filterKey === "date-to") setFilterEndDate(value);
+    else if (filterKey === "status") setFilterPlanStatus(value || "All");
+  };
+
+  const handleSearchInputChange = (event: React.ChangeEvent<HTMLInputElement>) => {
+    const value = event.target.value;
+    const match = value.match(/:(participant|service|date-from|date-to|status):/i);
+    if (!match) {
+      setSearchQuery(value);
+      return;
+    }
+
+    const filterKey = match[1].toLowerCase();
+    const beforeToken = value.substring(0, match.index).trim();
+    const afterToken = value.substring(match.index! + match[0].length).trim();
+    setFilterValue(filterKey, afterToken);
+    setEditingFilter(filterKey);
+    setSearchQuery(beforeToken);
+    window.setTimeout(() => document.getElementById(`event-filter-${filterKey}`)?.focus(), 50);
+  };
+
+  const typingWords = searchQuery.split(/\s+/);
+  const activeWordFragment = typingWords[typingWords.length - 1] || "";
+  const shouldShowKeywordSuggestions = activeWordFragment.startsWith(":");
+  const filteredKeywordSuggestions = EVENT_KEYWORD_SUGGESTIONS.filter(item =>
+    item.token.toLowerCase().includes(activeWordFragment.toLowerCase()),
+  );
+
+  const handleSelectKeyword = (token: string) => {
+    const filterKey = token.replaceAll(":", "");
+    const words = [...typingWords];
+    words.pop();
+    setSearchQuery(words.join(" ").trim());
+    setEditingFilter(filterKey);
+    window.setTimeout(() => document.getElementById(`event-filter-${filterKey}`)?.focus(), 50);
+  };
+
+  const renderFilterChip = (token: string, filterKey: string, datalistId?: string) => {
+    const value = getFilterValue(filterKey);
+    const isEditing = editingFilter === filterKey;
+    if (!value && !isEditing) return null;
+
+    return (
+      <div
+        key={filterKey}
+        onClick={() => {
+          setEditingFilter(filterKey);
+          window.setTimeout(() => document.getElementById(`event-filter-${filterKey}`)?.focus(), 50);
+        }}
+        className={`inline-flex items-center gap-1 bg-surface-container-high border text-on-surface text-[10px] font-black px-2 py-0.5 rounded-full shadow-sm cursor-pointer transition-all ${isEditing ? "ring-2 ring-blue-500/30 border-blue-500 scale-105" : "border-outline-variant/30 hover:border-blue-500/50"}`}
+      >
+        <span className="opacity-50 font-mono text-[9px]">{token}</span>
+        {isEditing ? (
+          <input
+            id={`event-filter-${filterKey}`}
+            list={datalistId}
+            value={value}
+            onChange={(event) => setFilterValue(filterKey, event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key === "Enter") {
+                event.preventDefault();
+                setEditingFilter(null);
+                window.setTimeout(() => searchInputRef.current?.focus(), 50);
+              } else if (event.key === "Backspace" && !value) {
+                setEditingFilter(null);
+                window.setTimeout(() => searchInputRef.current?.focus(), 50);
+              }
+            }}
+            onBlur={() => setEditingFilter(null)}
+            className="bg-transparent outline-none min-w-[15px] max-w-[120px] text-on-surface"
+            style={{ width: `${Math.max(1, value.length)}ch` }}
+          />
+        ) : (
+          <span className="max-w-[96px] truncate">{value}</span>
+        )}
+        <button
+          type="button"
+          aria-label={`Clear ${filterKey} filter`}
+          onClick={(event) => {
+            event.stopPropagation();
+            setFilterValue(filterKey, "");
+            setEditingFilter(null);
+            window.setTimeout(() => searchInputRef.current?.focus(), 50);
+          }}
+          className="text-[10px] ml-0.5 font-bold text-outline hover:text-error"
+        >
+          ×
+        </button>
+      </div>
+    );
+  };
 
   function handleResetAllFiltersTrigger() {
     setSearchQuery("");
     setFilterServiceType("All");
     setFilterStartDate("");
     setFilterEndDate("");
-    setFilterParticipantUserId("All");
-    setFilterPlanStatus("Active");
+    setFilterParticipantQuery("");
+    setFilterPlanStatus("All");
+    setEditingFilter(null);
   }
 
 
@@ -221,139 +347,63 @@ export default function EventsManagerPage() {
 }
 
   return (
-    <div className="h-[calc(100dvh-4rem)] md:h-screen w-full flex flex-col bg-[#f8f9fa] relative animate-in fade-in duration-200">
-      
-      <header className="sticky top-0 z-[50] w-full flex-shrink-0 bg-white border-b border-zinc-200 shadow-sm supports-[backdrop-filter]:bg-white/95 supports-[backdrop-filter]:backdrop-blur-md">
-        <div className="max-w-7xl mx-auto w-full">
-          
-          <div className="flex justify-between items-center px-4 md:px-8 py-4 md:py-5">
-            <h1 className="text-2xl md:text-3xl font-black text-zinc-950 tracking-tight" style={{ fontFamily: "Georgia, serif" }}>
-              Events
-            </h1>
-            
-            {["admin", "moderator"].includes(activeRole) && (
-              <div className="flex items-center gap-2 md:gap-3">
-                {activeRole === "admin" && (
-                  <Link
-                    href="/events/create-team"
-                    className="px-4 py-2 md:px-5 md:py-2.5 bg-white border border-zinc-200 hover:border-blue-500 hover:text-blue-600 text-zinc-500 font-black text-[10px] md:text-xs rounded-xl shadow-sm transition-all active:scale-95 uppercase tracking-wider shrink-0 flex items-center gap-1.5"
-                  >
-                   Create Team
-                  </Link>
-                )}
+    <div className="h-full w-full flex flex-col bg-[#f8f9fa] relative animate-in fade-in duration-200">
 
-                <button 
-                  onClick={() => setIsCreateModalOpen(true)}
-                  className="px-4 py-2 md:px-5 md:py-2.5 bg-blue-600 hover:bg-blue-700 text-white font-black text-[10px] md:text-xs rounded-xl shadow-md transition-all active:scale-95 uppercase tracking-wider shrink-0 flex items-center gap-1"
-                >
-                  <span className="text-sm leading-none">+</span> Add Event
-                </button>
-              </div>
-            )}
-          </div>
-
-          <div className="px-4 md:px-8 pb-4">
-            <div className="bg-zinc-50 border border-zinc-200/80 rounded-2xl overflow-hidden select-none transition-all">
+      <section className="w-full flex-shrink-0 bg-white border-b border-zinc-200 px-4 md:px-8 py-3 md:py-4">
+        <div className="max-w-7xl mx-auto w-full relative">
+          <datalist id="event-participant-suggestions">
+            {allProfiles.map(profile => profile.full_name && (
+              <option key={profile.id} value={profile.full_name} />
+            ))}
+          </datalist>
+          <div
+            className="flex flex-wrap items-center w-full min-h-11 bg-zinc-50 border border-zinc-200/80 rounded-xl px-3 py-2 font-bold text-zinc-800 focus-within:border-blue-500 focus-within:bg-white transition-all shadow-inner text-xs gap-1.5"
+            onClick={() => searchInputRef.current?.focus()}
+          >
+            <span className="material-symbols-outlined text-zinc-400 !text-[18px]">search</span>
+            {renderFilterChip(":participant:", "participant", "event-participant-suggestions")}
+            {renderFilterChip(":service:", "service")}
+            {renderFilterChip(":date-from:", "date-from")}
+            {renderFilterChip(":date-to:", "date-to")}
+            {renderFilterChip(":status:", "status")}
+            <input
+              ref={searchInputRef}
+              type="text"
+              value={searchQuery}
+              onChange={handleSearchInputChange}
+              placeholder="Search events or type a command... (e.g. :participant:)"
+              aria-label="Search events"
+              className="flex-1 min-w-[150px] bg-transparent outline-none text-xs text-zinc-800 placeholder:text-zinc-400"
+            />
+            {isAnyFilterActive && (
               <button
                 type="button"
-                onClick={() => setIsFiltersOpen(!isFiltersOpen)}
-                className="w-full px-4 py-3 flex items-center justify-between font-bold text-zinc-700 hover:bg-zinc-100 transition-colors text-xs uppercase tracking-wider outline-none"
+                onClick={handleResetAllFiltersTrigger}
+                className="text-zinc-400 hover:text-red-500 transition-colors"
+                aria-label="Clear event filters"
+                title="Clear filters"
               >
-                <div className="flex items-center gap-2.5">
-                  {/* <span className="text-sm">🎛️</span> */}
-                  <span>Search Filters</span>
-                  {isAnyFilterActive && (
-                    <span className="bg-blue-100/50 text-blue-600 border border-blue-200/50 text-[9px] font-black tracking-wide px-2 py-0.5 rounded-md flex items-center gap-1">
-                      Active <span className="w-1.5 h-1.5 rounded-full bg-blue-500 animate-pulse"></span>
-                    </span>
-                  )}
-                </div>
-                <div className="flex items-center gap-3">
-                  {isAnyFilterActive && (
-                    <span 
-                      onClick={(e) => { e.stopPropagation(); handleResetAllFiltersTrigger(); }}
-                      className="text-[10px] font-black text-zinc-400 hover:text-red-500 cursor-pointer lowercase normal-case bg-white border border-zinc-200 px-2 py-1 rounded-md transition-colors shadow-sm"
-                    >
-                      Clear all
-                    </span>
-                  )}
-                  <span className="text-zinc-400 text-[10px] font-black transition-all">
-                    {isFiltersOpen ? "▲" : "▼"}
-                  </span>
-                </div>
+                <span className="material-symbols-outlined text-[16px]">close</span>
               </button>
-
-              {isFiltersOpen && (
-                <div className="p-4 pt-2 border-t border-zinc-200/60 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-4 items-end text-xs font-bold animate-in slide-in-from-top-3 duration-200 bg-white">
-                  <div className="space-y-1.5">
-                    <label className="text-[10px] font-black uppercase text-zinc-400 tracking-wider block">Search Title</label>
-                    <input 
-                      type="text" 
-                      placeholder="Type index query keyword..."
-                      value={searchQuery}
-                      onChange={e => setSearchQuery(e.target.value)}
-                      className="w-full bg-zinc-50 border rounded-xl px-3.5 py-2.5 font-bold text-zinc-800 outline-none focus:border-blue-500 focus:bg-white transition-all shadow-inner text-xs"
-                    />
-                  </div>
-
-                  <div className="space-y-1.5">
-                    <label className="text-[10px] font-black uppercase text-zinc-400 tracking-wider block">Service Preset</label>
-                    <select 
-                      value={filterServiceType} 
-                      onChange={e => setFilterServiceType(e.target.value)}
-                      className="w-full bg-zinc-50 border rounded-xl px-3 py-2.5 font-bold text-zinc-700 outline-none cursor-pointer focus:border-blue-500 transition-all shadow-inner text-xs h-[38px]"
-                    >
-                      <option value="All">All Service Presets</option>
-                      {SERVICE_TYPE_PRESETS.map(preset => <option key={preset} value={preset}>{preset}</option>)}
-                    </select>
-                  </div>
-
-                  <div className="space-y-1.5 lg:col-span-1 grid grid-cols-2 gap-2">
-                    <div>
-                      <label className="text-[10px] font-black uppercase text-zinc-400 tracking-wider block mb-1.5">Start Date</label>
-                      <input type="date" value={filterStartDate} onChange={e => setFilterStartDate(e.target.value)} className="w-full bg-zinc-50 border rounded-xl px-2 py-2 text-[11px] font-bold text-zinc-700 outline-none h-[38px] shadow-inner" />
-                    </div>
-                    <div>
-                      <label className="text-[10px] font-black uppercase text-zinc-400 tracking-wider block mb-1.5">End Date</label>
-                      <input type="date" value={filterEndDate} onChange={e => setFilterEndDate(e.target.value)} className="w-full bg-zinc-50 border rounded-xl px-2 py-2 text-[11px] font-bold text-zinc-700 outline-none h-[38px] shadow-inner" />
-                    </div>
-                  </div>
-
-                  <div className="space-y-1.5">
-                    <label className="text-[10px] font-black uppercase text-zinc-400 tracking-wider block">Assigned Participant</label>
-                    <select 
-                      value={filterParticipantUserId} 
-                      onChange={e => setFilterParticipantUserId(e.target.value)}
-                      className="w-full bg-zinc-50 border rounded-xl px-3 py-2.5 font-bold text-zinc-700 outline-none cursor-pointer focus:border-blue-500 transition-all shadow-inner text-xs h-[38px]"
-                    >
-                      <option value="All">All Team Volunteers</option>
-                      {allProfiles.map(p => <option key={p.id} value={p.id}>{p.full_name || "Worshipper Handle Node"}</option>)}
-                    </select>
-                  </div>
-
-                  <div className="space-y-1.5">
-                    <label className="text-[10px] font-black uppercase text-zinc-400 tracking-wider block">Plan Allocation Status</label>
-                    <div className="grid grid-cols-3 gap-1 bg-zinc-100 p-1 rounded-xl border h-[38px] items-center">
-                      {(["All", "Active", "Inactive"] as const).map((statusOption) => (
-                        <button
-                          key={statusOption}
-                          type="button"
-                          onClick={() => setFilterPlanStatus(statusOption)}
-                          className={`py-1.5 text-center text-[10px] font-black rounded-lg uppercase tracking-tight transition-all ${
-                            filterPlanStatus === statusOption ? "bg-white text-zinc-950 border shadow-sm font-black" : "text-zinc-400 hover:text-zinc-600"
-                          }`}
-                        >
-                          {statusOption}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-                </div>
-              )}
-            </div>
+            )}
           </div>
+          {shouldShowKeywordSuggestions && filteredKeywordSuggestions.length > 0 && (
+            <div className="absolute top-full left-0 right-0 mt-2 bg-white border border-zinc-200 rounded-xl shadow-2xl p-2 z-[99999] flex flex-col gap-0.5 max-h-48 overflow-y-auto custom-scrollbar">
+              {filteredKeywordSuggestions.map(item => (
+                <button
+                  key={item.token}
+                  type="button"
+                  onClick={() => handleSelectKeyword(item.token)}
+                  className="w-full flex items-center justify-between text-left p-2 rounded-lg hover:bg-zinc-50 transition-colors cursor-pointer"
+                >
+                  <span className="text-xs font-mono font-black text-blue-600 bg-blue-50 border border-blue-100 px-1.5 py-0.5 rounded-md">{item.token}</span>
+                  <span className="text-[10px] font-bold text-zinc-500 text-right">{item.hint}</span>
+                </button>
+              ))}
+            </div>
+          )}
         </div>
-      </header>
+      </section>
 
       <main className="flex-1 overflow-y-auto p-4 md:p-8 custom-scrollbar pb-24 md:pb-8 w-full">
         <div className="max-w-7xl w-full">
@@ -414,6 +464,23 @@ export default function EventsManagerPage() {
           </div>
         </div>
       </main>
+
+      <FloatingActionMenu
+        label="Open event actions"
+        colorClassName="bg-blue-600 hover:bg-blue-700 text-white border-blue-500/30"
+        actions={[
+          ...(["admin", "moderator"].includes(activeRole) ? [{
+            label: "Add Event",
+            icon: "event",
+            onClick: () => setIsCreateModalOpen(true),
+          }] : []),
+          ...(activeRole === "admin" ? [{
+            label: "Create Team",
+            icon: "group_add",
+            onClick: () => router.push("/events/create-team"),
+          }] : []),
+        ]}
+      />
 
       {/* --- CREATE NEW EVENT DIALOG MODAL PANEL --- */}
       {isCreateModalOpen && (

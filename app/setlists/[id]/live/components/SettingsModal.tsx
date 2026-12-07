@@ -57,17 +57,17 @@ interface SettingsModalProps {
   setLyricsFontSize: (val: number) => void;
   isMetronomeSoundEnabled: boolean;
   setIsMetronomeSoundEnabled: (val: boolean) => void;
-  isDoubleMetronomeEnabled: boolean;
-  setIsDoubleMetronomeEnabled: (val: boolean) => void;
+  isDoubleMetronomeEnabled?: boolean;
+  setIsDoubleMetronomeEnabled?: (val: boolean) => void;
   localClickVolume: number;
   setLocalClickVolume: (val: number) => void;
   guideVolume: number;
   setGuideVolume: (val: number) => void;
-  audioLatencyOffsetMs: number;
-  setAudioLatencyOffsetMs: (val: number) => void;
-  isTestingSync: boolean;
-  setIsTestingSync: (val: boolean) => void;
-  testVisualBeat: number;
+  audioLatencyOffsetMs?: number;
+  setAudioLatencyOffsetMs?: (val: number) => void;
+  isTestingSync?: boolean;
+  setIsTestingSync?: (val: boolean) => void;
+  testVisualBeat?: number;
   activeSong: SongRecord | null;
   isYoutubeSyncEnabled: boolean;
   setIsYoutubeSyncEnabled: (val: boolean) => void;
@@ -88,8 +88,8 @@ interface SettingsModalProps {
   router: AppRouterInstance;
   handleOpenTransposerModal: () => void;
   setIsStructureModalOpen: (val: boolean) => void;
-  isRecording: boolean;
-  setIsRecordModalOpen: (val: boolean) => void;
+  isRecording?: boolean;
+  setIsRecordModalOpen?: (val: boolean) => void;
   recordingStartTime?: number | null;
   isPaused?: boolean;
   recordingAccumulatedMs?: number;
@@ -179,16 +179,15 @@ export function SettingsModal(props: SettingsModalProps) {
     showChords, setShowChords, chordFormat, setChordFormat, isSimplifiedMode, setIsSimplifiedMode,
     isZenMode = false, setIsZenMode, isLyricsMode = false, setIsLyricsMode, isSoloMode = false, isTracksMode, setIsTracksMode,
     lineSpacing, setLineSpacing, lyricsFontSize, setLyricsFontSize,
-    isMetronomeSoundEnabled, setIsMetronomeSoundEnabled, isDoubleMetronomeEnabled, setIsDoubleMetronomeEnabled,
+    isMetronomeSoundEnabled, setIsMetronomeSoundEnabled,
     metronomeSoundType, setMetronomeSoundType, 
     localClickVolume, setLocalClickVolume, guideVolume, setGuideVolume,
     mixerMutes, setMixerMutes, mixerSolos, setMixerSolos,
     onToggleMixerMute, onToggleMixerSolo,
-    audioLatencyOffsetMs, setAudioLatencyOffsetMs,
-    isTestingSync, setIsTestingSync, testVisualBeat, activeSong,
+    activeSong,
     isYoutubeSyncEnabled, setIsYoutubeSyncEnabled,
     youtubeVolume, setYoutubeVolume, canEditSong, isPlayingFlow, router, handleOpenTransposerModal, setIsStructureModalOpen,
-    isRecording, setIsRecordModalOpen 
+    setIsRecordModalOpen 
   } = props;
 
   const alternateMD = onlineUsers.find(u => u.isMD && u.id !== localPresenceUser?.id);

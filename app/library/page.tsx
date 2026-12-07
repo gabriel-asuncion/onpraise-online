@@ -304,42 +304,23 @@ export default function LibraryPage() {
   ];
 
   return (
-    <div className="h-[100dvh] w-full overflow-hidden flex flex-col relative bg-surface font-sans text-on-surface select-none">
+    <div className="h-full w-full overflow-hidden flex flex-col relative bg-surface font-sans text-on-surface select-none">
       {/* TOP NAV & QUICK FILTERS (Styled consistently with Songs & Events) */}
-      <section className="px-4 md:px-6 pt-safe flex flex-col gap-3 bg-surface z-50 shrink-0 border-b border-outline-variant/30 pb-3">
+      <section className="px-4 md:px-6 pt-3 flex flex-col gap-3 bg-surface z-50 shrink-0 border-b border-outline-variant/30 pb-3">
         <div className="max-w-7xl mx-auto w-full flex flex-col gap-3">
-          {/* Header Controls */}
-          <div className="flex items-center justify-between gap-3 mt-4">
-            <div className="flex items-center gap-3">
-              <button
-                type="button"
-                onClick={() => setIsCreateModalOpen(true)}
-                aria-label="New playlist"
-                className="w-10 h-10 rounded-full bg-primary-container text-on-primary flex items-center justify-center shadow-lg active:scale-95 transition-transform cursor-pointer border border-primary/20"
-              >
-                <span className="material-symbols-outlined text-[24px]">
-                  add
+          <div className="flex items-center justify-between gap-3">
+            <div className="flex items-center gap-2 min-w-0">
+              <span className="font-label-sm text-[11px] text-on-surface-variant">
+                {playlists.length} Playlists · {bookmarkedSongs.length} Bookmarked
+              </span>
+              {pendingShares.length > 0 && (
+                <span className="px-2 py-0.5 rounded-full bg-error text-on-error text-[10px] font-black">
+                  {pendingShares.length} new
                 </span>
-              </button>
-              <div className="flex flex-col">
-                <div className="flex items-center gap-2">
-                  <h1 className="text-[20px] font-extrabold tracking-tight leading-tight">
-                    Library
-                  </h1>
-                  {pendingShares.length > 0 && (
-                    <span className="px-2 py-0.5 rounded-full bg-error text-on-error text-[10px] font-black">
-                      {pendingShares.length}
-                    </span>
-                  )}
-                </div>
-                <span className="font-label-sm text-[11px] text-on-surface-variant">
-                  {playlists.length} Playlists · {bookmarkedSongs.length}{" "}
-                  Bookmarked
-                </span>
-              </div>
+              )}
             </div>
 
-            <div className="flex items-center gap-2">
+            <div className="flex items-center gap-2 shrink-0">
               <button
                 type="button"
                 onClick={() =>
@@ -361,23 +342,11 @@ export default function LibraryPage() {
                   setViewMode((prev) => (prev === "list" ? "grid" : "list"))
                 }
                 aria-label="Toggle grid or list view"
+                title={viewMode === "list" ? "Grid view" : "List view"}
                 className="w-9 h-9 rounded-full bg-surface-container-high hover:bg-surface-bright text-on-surface-variant hover:text-on-surface flex items-center justify-center border border-outline-variant/20 transition-colors cursor-pointer"
               >
                 <span className="material-symbols-outlined text-[18px]">
                   {viewMode === "list" ? "grid_view" : "view_list"}
-                </span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() =>
-                  window.dispatchEvent(new CustomEvent("onpraise-open-account"))
-                }
-                aria-label="Account"
-                className="md:hidden w-9 h-9 rounded-full bg-surface-container-highest border border-outline-variant/30 flex items-center justify-center text-on-surface active:scale-95 transition-transform cursor-pointer"
-              >
-                <span className="material-symbols-outlined text-[20px]">
-                  person
                 </span>
               </button>
             </div>
@@ -733,14 +702,15 @@ export default function LibraryPage() {
         </div>
       </main>
 
-      {/* FLOATING "+ NEW PLAYLIST" PILL BUTTON */}
+      {/* FLOATING NEW PLAYLIST ACTION */}
       <button
         type="button"
         onClick={() => setIsCreateModalOpen(true)}
-        className="fixed right-5 bottom-[92px] md:bottom-8 z-40 h-11 px-5 rounded-full bg-primary hover:bg-primary/90 text-on-primary font-black text-xs uppercase tracking-wider flex items-center gap-2 shadow-xl active:scale-95 transition-all cursor-pointer border border-primary/30"
+        aria-label="New playlist"
+        title="New playlist"
+        className="fixed right-5 bottom-[92px] md:bottom-6 z-40 w-12 h-12 rounded-full bg-primary hover:bg-primary/90 text-on-primary flex items-center justify-center shadow-xl active:scale-95 transition-all cursor-pointer border border-primary/30"
       >
-        <span className="material-symbols-outlined text-[20px]">add</span>
-        <span>New playlist</span>
+        <span className="material-symbols-outlined text-[24px]">add</span>
       </button>
 
       {/* CREATE PLAYLIST MODAL */}

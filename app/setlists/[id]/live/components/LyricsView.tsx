@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useEffect, useMemo, useRef } from "react";
+import { useEffect, useMemo, useRef } from "react";
 import { CompiledSectionToken } from "../types/setlist";
 
 interface LyricsViewProps {
@@ -48,15 +48,6 @@ export function LyricsView({
         return;
       }
 
-      const rawRepeats = Number(
-        sectionTimings?.[section.section_name]?.repeats ?? 0,
-      );
-      const totalPasses =
-        Number.isFinite(rawRepeats) && rawRepeats > 0
-          ? Math.floor(rawRepeats) + 1
-          : 1;
-
-      const cleanedSectionLines: Array<{ lineIndex: number; text: string }> = [];
       section.lines.forEach((line, lIdx) => {
         const cleanText = line.words
           .map((w) => w.word)
@@ -66,29 +57,30 @@ export function LyricsView({
           .trim();
 
         if (!cleanText || /^instrumentals?$/i.test(cleanText)) return;
-        cleanedSectionLines.push({ lineIndex: lIdx, text: cleanText });
-      });
-
-      if (cleanedSectionLines.length === 0) return;
-
-      for (let pass = 0; pass < totalPasses; pass++) {
-        cleanedSectionLines.forEach(({ lineIndex, text }) => {
-          items.push({
-            key: `${section.id || sIdx}-r${pass}-${lineIndex}`,
-            sectionIndex: sIdx,
-            repeatIndex: pass,
-            lineIndex,
-            text,
-          });
+        items.push({
+          key: `${section.id || sIdx}-${lIdx}`,
+          sectionIndex: sIdx,
+          repeatIndex: 0,
+          lineIndex: lIdx,
+          text: cleanText,
         });
-      }
-    });
+      });    });
     return items;
   }, [songAst, sectionTimings]);
 
+  const prevSequenceCursorRef = useRef<number>(-1);
+  const prevSectionForCursorRef = useRef<number>(currentSectionIndex);
+
   const { activeFlatIndex, scrollTargetFlatIndex } = useMemo(() => {
     if (flatLines.length === 0) {
+      prevSequenceCursorRef.current = -1;
+      prevSectionForCursorRef.current = currentSectionIndex;
       return { activeFlatIndex: -1, scrollTargetFlatIndex: -1 };
+    }
+
+    if (prevSectionForCursorRef.current !== currentSectionIndex) {
+      prevSectionForCursorRef.current = currentSectionIndex;
+      prevSequenceCursorRef.current = -1;
     }
 
     if (activeLineIndex < 0) {
@@ -98,44 +90,88 @@ export function LyricsView({
       };
     }
 
-    const exactIdx = flatLines.findIndex(
-      (item) =>
+    const safeRepeatIndex =
+      typeof activeRepeatIndex === "number" && Number.isFinite(activeRepeatIndex)
+        ? Math.max(0, Math.floor(activeRepeatIndex))
+        : 0;
+    const minSearchIdx = Math.max(0, prevSequenceCursorRef.current);
+
+    let sequentialIdx = flatLines.findIndex(
+      (item, idx) =>
+        idx >= minSearchIdx &&
         item.sectionIndex === currentSectionIndex &&
-        item.repeatIndex === activeRepeatIndex &&
+        item.repeatIndex === safeRepeatIndex &&
         item.lineIndex === activeLineIndex,
     );
-    if (exactIdx !== -1) {
-      return { activeFlatIndex: exactIdx, scrollTargetFlatIndex: exactIdx };
+
+    if (sequentialIdx === -1 && safeRepeatIndex > 0) {
+      sequentialIdx = flatLines.findIndex(
+        (item, idx) =>
+          idx >= minSearchIdx &&
+          item.sectionIndex === currentSectionIndex &&
+          item.repeatIndex === safeRepeatIndex,
+      );
     }
 
-    const fallbackSectionIdx = flatLines.findIndex(
-      (item) =>
-        item.sectionIndex === currentSectionIndex &&
-        item.lineIndex === activeLineIndex,
-    );
-    if (fallbackSectionIdx !== -1) {
-      return {
-        activeFlatIndex: fallbackSectionIdx,
-        scrollTargetFlatIndex: fallbackSectionIdx,
-      };
+    if (sequentialIdx === -1) {
+      sequentialIdx = flatLines.findIndex(
+        (item, idx) =>
+          idx >= minSearchIdx &&
+          item.sectionIndex === currentSectionIndex &&
+          item.lineIndex === activeLineIndex,
+      );
+    }
+
+    if (sequentialIdx === -1) {
+      sequentialIdx = flatLines.findIndex(
+        (item) =>
+          item.sectionIndex === currentSectionIndex &&
+          item.repeatIndex === safeRepeatIndex &&
+          item.lineIndex === activeLineIndex,
+      );
+    }
+
+    if (sequentialIdx === -1 && safeRepeatIndex > 0) {
+      sequentialIdx = flatLines.findIndex(
+        (item) =>
+          item.sectionIndex === currentSectionIndex &&
+          item.repeatIndex === safeRepeatIndex,
+      );
+    }
+
+    if (sequentialIdx !== -1) {
+      prevSequenceCursorRef.current = sequentialIdx;
+      return { activeFlatIndex: sequentialIdx, scrollTargetFlatIndex: sequentialIdx };
     }
 
     // Anchor scroll target to the upcoming sung line (or first line at song start)
     const upcomingIdx = flatLines.findIndex(
-      (item) =>
-        item.sectionIndex > currentSectionIndex ||
-        (item.sectionIndex === currentSectionIndex &&
-          (item.repeatIndex > activeRepeatIndex ||
-            (item.repeatIndex === activeRepeatIndex &&
-              item.lineIndex >= activeLineIndex))),
+      (item, idx) =>
+        idx >= minSearchIdx &&
+        (item.sectionIndex > currentSectionIndex ||
+          (item.sectionIndex === currentSectionIndex &&
+            (item.repeatIndex > safeRepeatIndex ||
+              (item.repeatIndex === safeRepeatIndex &&
+                item.lineIndex >= activeLineIndex)))),
     );
+    const fallbackUpcomingIdx =
+      upcomingIdx !== -1
+        ? upcomingIdx
+        : flatLines.findIndex(
+            (item) =>
+              item.sectionIndex > currentSectionIndex ||
+              (item.sectionIndex === currentSectionIndex &&
+                (item.repeatIndex > safeRepeatIndex ||
+                  (item.repeatIndex === safeRepeatIndex &&
+                    item.lineIndex >= activeLineIndex))),
+          );
+
     return {
       activeFlatIndex: -1,
       scrollTargetFlatIndex:
-        upcomingIdx !== -1 ? upcomingIdx : flatLines.length - 1,
+        fallbackUpcomingIdx !== -1 ? fallbackUpcomingIdx : flatLines.length - 1,
     };
   }, [flatLines, currentSectionIndex, activeRepeatIndex, activeLineIndex]);
-
   useEffect(() => {
     const container = scrollContainerRef.current;
     const targetEl = targetLineRef.current;

@@ -66,6 +66,20 @@ export function LiveHeader({
   const [isMobile, setIsMobile] = useState(false);
   const [hasInitiallyMounted, setHasInitiallyMounted] = useState(false);
   const [telemetryNow, setTelemetryNow] = useState(() => getGlobalTime?.() ?? Date.now());
+  const lastPointerStopTimeRef = React.useRef(0);
+
+  const triggerPlaybackToggle = (e: React.SyntheticEvent, source: "pointer" | "click") => {
+    e.stopPropagation();
+    const now = Date.now();
+    if (source === "click" && now - lastPointerStopTimeRef.current < 400) {
+      return;
+    }
+    if (source === "pointer" && isPlayingFlow) {
+      lastPointerStopTimeRef.current = now;
+    }
+    if (wakeUpAudioEngine) wakeUpAudioEngine();
+    handleToggleFlowPlaybackState();
+  };
 
   useEffect(() => {
     const handlePlaymode = (e: Event) => {
@@ -248,12 +262,12 @@ export function LiveHeader({
         )}
 
         <button 
-          onClick={(e) => {
-            e.stopPropagation(); 
-            if (wakeUpAudioEngine) wakeUpAudioEngine();
-            handleToggleFlowPlaybackState();
+          type="button"
+          onPointerDown={(e) => {
+            if (isPlayingFlow) triggerPlaybackToggle(e, "pointer");
           }}
-          className={`w-10 h-10 rounded-full flex items-center justify-center shrink-0 transition-transform active:scale-90 shadow-sm cursor-pointer z-[100] relative ${isPlayingFlow ? 'bg-primary-container text-primary' : (localPresenceUser?.isMD ? 'bg-primary text-on-primary shadow-md' : 'bg-transparent text-white')}`}
+          onClick={(e) => triggerPlaybackToggle(e, "click")}
+          className={`w-10 h-10 rounded-full flex items-center justify-center shrink-0 transition-transform active:scale-90 shadow-sm cursor-pointer z-[100] relative touch-manipulation ${isPlayingFlow ? 'bg-primary-container text-primary' : (localPresenceUser?.isMD ? 'bg-primary text-on-primary shadow-md' : 'bg-transparent text-white')}`}
         >
           {isPlayingFlow ? <StopIcon /> : <PlayIcon />}
         </button>
@@ -430,12 +444,12 @@ export function LiveHeader({
 
       <div className="mt-auto shrink-0 flex justify-center pb-safe pt-2">
          <button 
-            onClick={(e) => {
-              e.stopPropagation();
-              if (wakeUpAudioEngine) wakeUpAudioEngine();
-              handleToggleFlowPlaybackState();
+            type="button"
+            onPointerDown={(e) => {
+              if (isPlayingFlow) triggerPlaybackToggle(e, "pointer");
             }}
-            className="w-16 h-16 bg-primary rounded-full flex items-center justify-center text-on-primary shadow-[0_8px_24px_rgba(37,99,235,0.4)] transition-transform active:scale-90 cursor-pointer"
+            onClick={(e) => triggerPlaybackToggle(e, "click")}
+            className="w-16 h-16 bg-primary rounded-full flex items-center justify-center text-on-primary shadow-[0_8px_24px_rgba(37,99,235,0.4)] transition-transform active:scale-90 cursor-pointer touch-manipulation"
          >
            {isPlayingFlow ? (
              <svg width="28" height="28" viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="5" width="4" height="14" rx="1"/><rect x="14" y="5" width="4" height="14" rx="1"/></svg>
@@ -547,16 +561,15 @@ export function LiveHeader({
           )}
 
           <button 
-            onClick={(e) => {
-              e.stopPropagation();
-              if (wakeUpAudioEngine) wakeUpAudioEngine();
-              handleToggleFlowPlaybackState();
+            type="button"
+            onPointerDown={(e) => {
+              if (isPlayingFlow) triggerPlaybackToggle(e, "pointer");
             }}
-            className={`w-12 h-12 rounded-full flex items-center justify-center transition-transform active:scale-90 cursor-pointer shadow-sm ${isPlayingFlow ? 'bg-primary-container text-primary' : (localPresenceUser?.isMD ? 'bg-primary text-on-primary shadow-md' : 'bg-white/10 text-white hover:bg-white/15')}`}
+            onClick={(e) => triggerPlaybackToggle(e, "click")}
+            className={`w-12 h-12 rounded-full flex items-center justify-center transition-transform active:scale-90 cursor-pointer shadow-sm touch-manipulation ${isPlayingFlow ? 'bg-primary-container text-primary' : (localPresenceUser?.isMD ? 'bg-primary text-on-primary shadow-md' : 'bg-white/10 text-white hover:bg-white/15')}`}
           >
             {isPlayingFlow ? <StopIcon /> : <PlayIcon />}
-          </button>
-        </div>
+          </button>        </div>
       </div>
     </header>
   );

@@ -1,4 +1,4 @@
-import type { ArrangementSection, SetlistTrackItem, SongRecord } from "../app/setlists/[id]/live/types/setlist";
+import type { ArrangementSection, SetlistTrackItem, SongRecord } from "../app/setlists/[id]/live/types/setlist.ts";
 
 const DATABASE_NAME = "onpraise_offline_v1";
 const DATABASE_VERSION = 2;

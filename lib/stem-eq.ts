@@ -1,4 +1,4 @@
-import type { StemSlot } from "./stem-slots";
+import type { StemSlot } from "./stem-slots.ts";
 
 export interface PeakingBand {
   frequency: number;

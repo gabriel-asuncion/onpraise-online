@@ -6,8 +6,9 @@ import { createClient } from "../../../utils/supabase/client";
 import { useEngine } from "../../context/EngineContext";
 import { useOnlineStatus } from "../../context/NetworkContext";
 import PageSkeleton from '../../../components/PageSkeleton';
+import SongContentTypeBadge from "../../../components/SongContentTypeBadge";
 
-import { getSongContentType, SongContentType } from "../../setlists/[id]/live/utils/setlist-helpers";
+import { getSongContentType } from "../../setlists/[id]/live/utils/setlist-helpers";
 
 interface MySongRecord {
   id: string;
@@ -21,31 +22,6 @@ interface MySongRecord {
   chordpro_content?: string;
   youtube_url?: string;
 }
-
-const ContentTypeBadge = ({ type }: { type: SongContentType }) => {
-  if (type === "Empty") return null;
-
-  const colorClasses = "bg-blue-500/10 border border-blue-500/40 text-blue-400"; 
-
-  return (
-    <span className={`h-5 px-2 rounded-full text-[8px] font-black uppercase tracking-widest inline-flex items-center justify-center gap-1 shadow-sm ${colorClasses}`}>
-      {type === "Chords + Lyrics" && (
-        <span className="flex items-center gap-0.5">
-          <span className="material-symbols-outlined leading-none" style={{ fontSize: '11px' }}>music_note</span>
-          <span className="text-[8px] leading-none opacity-60">+</span>
-          <span className="material-symbols-outlined leading-none" style={{ fontSize: '11px' }}>subject</span>
-        </span>
-      )}
-      {type === "Chords" && (
-        <span className="material-symbols-outlined leading-none" style={{ fontSize: '11px' }}>music_note</span>
-      )}
-      {type === "Lyrics" && (
-        <span className="material-symbols-outlined leading-none" style={{ fontSize: '11px' }}>subject</span>
-      )}
-      <span className="leading-none pt-px">{type === "Chords + Lyrics" ? "Chords + Lyrics" : type}</span>
-    </span>
-  );
-};
 
 export default function SongDashboardPage() {
   const router = useRouter();
@@ -211,7 +187,7 @@ export default function SongDashboardPage() {
 
                     {/* Badges / Header Row */}
                     <div className="flex flex-wrap items-center gap-1.5 mb-4 relative z-10">
-                      <ContentTypeBadge type={contentType} />
+                      <SongContentTypeBadge type={contentType} variant="blue" />
 
                       {isPending && (
                         <span className="h-5 inline-flex items-center justify-center gap-1 px-2 rounded-full bg-rose-500/10 text-rose-400 text-[8px] font-black uppercase tracking-widest border border-rose-500/30 shadow-sm">

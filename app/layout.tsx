@@ -43,17 +43,18 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
             `
           }}
         />
-        
         {/* ✅ SURGICAL FIX: "Desktop Mode" Viewport Buster */}
         {/* This runs synchronously before CSS paints to prevent the tiny desktop layout flash */}
-        <script
+        <Script
+          id="desktop-mode-viewport-buster"
+          strategy="beforeInteractive"
           dangerouslySetInnerHTML={{
             __html: `
               (function() {
                 try {
                   var physicalWidth = window.screen.width;
                   var browserCanvasWidth = window.innerWidth;
-                  
+
                   // If the hardware is a phone/tablet, but the browser is forcing a massive canvas
                   if (physicalWidth <= 1024 && browserCanvasWidth > physicalWidth) {
                     var meta = document.querySelector('meta[name="viewport"]');

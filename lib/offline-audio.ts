@@ -1,5 +1,5 @@
-import { captureOfflineGeneration, getSongIndex, isCurrentOfflineGeneration, openOfflineDatabase } from "./offline-db";
-import { createZipFromFiles, extractAudioFilesFromZip, isInstrumentalAudioFile, isZipFile } from "./zip-audio";
+import { captureOfflineGeneration, getSongIndex, isCurrentOfflineGeneration, openOfflineDatabase } from "./offline-db.ts";
+import { createZipFromFiles, extractAudioFilesFromZip, isInstrumentalAudioFile, isZipFile } from "./zip-audio.ts";
 
 export type StemRole = "track" | "drums" | "bass" | "keys" | "guitars" | "vocals" | "guide" | "other";
 
@@ -198,46 +198,64 @@ export async function findSongAudioFiles(
   const collectFromEntry = async (entry: FileSystemHandle, score: number) => {
     const bucket: File[] = [];
     const addFile = async (file: File) => {
-      if (isZipFile(file)) {
-        bucket.push(...(await extractAudioFilesFromZip(file)));
-      } else if (
-        !isInstrumentalAudioFile(file.name) &&
-        (file.type.startsWith("audio/") || /\.(wav|mp3|m4a|aac|ogg|flac|aiff?|opus)$/i.test(file.name))
-      ) {
-        bucket.push(file);
-      }
+      try {
+        if (isZipFile(file)) {
+          bucket.push(...(await extractAudioFilesFromZip(file)));
+        } else if (
+          !isInstrumentalAudioFile(file.name) &&
+          (file.type.startsWith("audio/") || /\.(wav|mp3|m4a|aac|ogg|flac|aiff?|opus)$/i.test(file.name))
+        ) {
+          bucket.push(file);
+        }
+      } catch {}
     };
 
-    if (entry.kind === "file") {
-      await addFile(await (entry as FileSystemFileHandle).getFile());
-    } else {
-      for await (const child of (entry as AudioDirectoryHandle).values()) {
-        if (child.kind !== "file") continue;
-        await addFile(await (child as FileSystemFileHandle).getFile());
+    try {
+      if (entry.kind === "file") {
+        const file = await (entry as FileSystemFileHandle).getFile();
+        await addFile(file);
+      } else if (entry.kind === "directory") {
+        for await (const child of (entry as AudioDirectoryHandle).values()) {
+          try {
+            if (child.kind !== "file") continue;
+            const file = await (child as FileSystemFileHandle).getFile();
+            await addFile(file);
+          } catch {}
+        }
       }
-    }
+    } catch {}
     if (bucket.length > 0) {
       scoredMatches.push({ score, files: bucket });
     }
   };
-
-  for await (const entry of handle.values()) {
-    const score = scoreSongEntryMatch(entry.name, normId, normTitle, normArtist);
-    if (score > 0) {
+  const safeCollectEntry = async (entry: FileSystemHandle, score: number) => {
+    try {
       await collectFromEntry(entry, score);
-    } else if (entry.kind === "directory") {
-      // Also check one subfolder level (e.g. Downloads/Stems/Song_name - Artist.zip)
+    } catch {}
+  };
+
+  try {
+    for await (const entry of handle.values()) {
       try {
-        for await (const nested of (entry as AudioDirectoryHandle).values()) {
-          const nestedScore = scoreSongEntryMatch(nested.name, normId, normTitle, normArtist);
-          if (nestedScore > 0) {
-            await collectFromEntry(nested, nestedScore);
-          }
+        const score = scoreSongEntryMatch(entry.name, normId, normTitle, normArtist);
+        if (score > 0) {
+          await safeCollectEntry(entry, score);
+        } else if (entry.kind === "directory") {
+          // Also check one subfolder level (e.g. Downloads/Stems/Song_name - Artist.zip)
+          try {
+            for await (const nested of (entry as AudioDirectoryHandle).values()) {
+              try {
+                const nestedScore = scoreSongEntryMatch(nested.name, normId, normTitle, normArtist);
+                if (nestedScore > 0) {
+                  await safeCollectEntry(nested, nestedScore);
+                }
+              } catch {}
+            }
+          } catch {}
         }
       } catch {}
     }
-  }
-
+  } catch {}
   if (scoredMatches.length === 0) return [];
   scoredMatches.sort((a, b) => b.score - a.score);
   return scoredMatches[0].files.sort((a, b) => a.name.localeCompare(b.name));

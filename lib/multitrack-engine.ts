@@ -1,6 +1,6 @@
-import { inferStemRole, type StemRole } from "./offline-audio";
-import { getStemSlot } from "./stem-slots";
-import { createStemEqChain } from "./stem-eq";
+import { inferStemRole, type StemRole } from "./offline-audio.ts";
+import { getStemSlot } from "./stem-slots.ts";
+import { createStemEqChain } from "./stem-eq.ts";
 
 export interface DecodedStem {
   id: string;
@@ -56,8 +56,13 @@ function computeBufferPeaks(buffer: AudioBuffer, bucketCount = 240): number[] {
 export class MultitrackEngine {
   private readonly context: AudioContext;
   private readonly master: GainNode;
+  private readonly channelSplitter: ChannelSplitterNode;
+  private readonly leftGain: GainNode;
+  private readonly rightGain: GainNode;
+  private readonly channelMerger: ChannelMergerNode;
   private readonly analyser: AnalyserNode;
-  private stems: DecodedStem[] = [];
+  private leftCutValue = false;
+  private rightCutValue = false;  private stems: DecodedStem[] = [];
   private sources: AudioBufferSourceNode[] = [];
   private filterNodes: AudioNode[] = [];
   private gains = new Map<string, GainNode>();
@@ -81,10 +86,21 @@ export class MultitrackEngine {
     this.analyser.minDecibels = -70;
     this.analyser.maxDecibels = -14;
     this.analyser.smoothingTimeConstant = 0;
-    this.master.connect(this.analyser);
+    this.channelSplitter = context.createChannelSplitter(2);
+    this.leftGain = context.createGain();
+    this.rightGain = context.createGain();
+    this.channelMerger = context.createChannelMerger(2);
+    this.leftGain.gain.value = 1;
+    this.rightGain.gain.value = 1;
+
+    this.master.connect(this.channelSplitter);
+    this.channelSplitter.connect(this.leftGain, 0);
+    this.channelSplitter.connect(this.rightGain, 1);
+    this.leftGain.connect(this.channelMerger, 0, 0);
+    this.rightGain.connect(this.channelMerger, 0, 1);
+    this.channelMerger.connect(this.analyser);
     this.analyser.connect(context.destination);
   }
-
   get durationSeconds(): number {
     return Math.max(0, ...this.stems.map((stem) => stem.buffer.duration));
   }
@@ -243,6 +259,24 @@ export class MultitrackEngine {
     this.notify();
   }
 
+  get isLeftChannelCut(): boolean {
+    return this.leftCutValue;
+  }
+
+  get isRightChannelCut(): boolean {
+    return this.rightCutValue;
+  }
+
+  setMasterChannelCut(side: "left" | "right", cut: boolean): void {
+    if (side === "left") {
+      this.leftCutValue = cut;
+      this.leftGain.gain.setValueAtTime(cut ? 0 : 1, this.context.currentTime);
+    } else {
+      this.rightCutValue = cut;
+      this.rightGain.gain.setValueAtTime(cut ? 0 : 1, this.context.currentTime);
+    }
+    this.notify();
+  }
   private updateGains(): void {
     const anySolo = this.stems.some((stem) => stem.solo);
     for (const stem of this.stems) {
@@ -350,9 +384,12 @@ export class MultitrackEngine {
   dispose(): void {
     this.stop();
     this.master.disconnect();
+    this.channelSplitter.disconnect();
+    this.leftGain.disconnect();
+    this.rightGain.disconnect();
+    this.channelMerger.disconnect();
     this.analyser.disconnect();
   }
-
   crossfadeToStems(
     nextStems: DecodedStem[],
     fadeStartAt: number,

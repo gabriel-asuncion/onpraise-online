@@ -31,8 +31,8 @@ import { ControlFeedback } from "../../setlists/[id]/live/components/ControlFeed
 import { SimplifiedStackView } from "../../setlists/[id]/live/components/SimplifiedStackView";
 import { StandardSheetView } from "../../setlists/[id]/live/components/StandardSheetView";
 import { TracksView } from "../../setlists/[id]/live/components/TracksView";
-import { SettingsModal } from "../../setlists/[id]/live/components/SettingsModal";
-import { TransposerModal } from "../../setlists/[id]/live/components/TransposerModal";
+import { LyricsView } from "../../setlists/[id]/live/components/LyricsView";
+import { SettingsModal } from "../../setlists/[id]/live/components/SettingsModal";import { TransposerModal } from "../../setlists/[id]/live/components/TransposerModal";
 import { ZenMovableFAB } from "../../setlists/[id]/live/components/ZenMovableFAB";
 
 import { CompiledSectionToken, CompiledBeatMap, ArrangementSection, SongRecord, ParsedLineToken, ParsedWordToken } from "../../setlists/[id]/live/types/setlist";
@@ -208,8 +208,8 @@ export default function SoloPracticeRoomPage() {
   const [modalAccidental, setModalAccidental] = useState<"" | "#" | "b">("");
 
   const [isZenMode, setIsZenMode] = useState<boolean>(false);
+  const [isLyricsMode, setIsLyricsMode] = useState<boolean>(false);
   const zenOverlayRef = useRef<HTMLDivElement | null>(null);
-
   const [isPlayingFlow, setIsPlayingFlow] = useState(false);
   useEffect(() => {
     if (typeof window !== "undefined") window.dispatchEvent(new CustomEvent("onpraise-playmode", { detail: isPlayingFlow }));
@@ -904,7 +904,8 @@ export default function SoloPracticeRoomPage() {
         } else {
           const timeUntilJumpMs = jumpTime - getGlobalTime();
           const absoluteHardwareTimeAtJump = audioCtx.currentTime + (timeUntilJumpMs / 1000);
-          const targetAbsoluteBeat = beatMapRef.current.sectionStartBeats[targetSectionIdx] || 0;
+          const sectionStartBeat = beatMapRef.current.sectionStartBeats[targetSectionIdx] || 0;
+          const targetAbsoluteBeat = exactStartBeat ?? sectionStartBeat;
           audioContextStartTimeRef.current = absoluteHardwareTimeAtJump - (targetAbsoluteBeat * beatSpeedSecs);
         }
         if (audioSourceRef.current === "local" && isPlayingRef.current && activeSongRef.current) {
@@ -958,7 +959,7 @@ export default function SoloPracticeRoomPage() {
           : Math.max(0, Math.ceil((audioAnchor.absoluteBeat - 0.0001) / beatUnit)) * beatUnit)
       : Math.max(0, Math.ceil((exactBeat - 0.0001) / beatUnit)) * beatUnit;
     setTracksPlayheadBeat(isPlayingRef.current
-      ? sectionStartBeat + (getGlobalTime() - jumpTime) / beatDurationMs
+      ? exactBeat + (getGlobalTime() - jumpTime) / beatDurationMs
       : exactBeat);
     lastBeatRef.current = 0; lastVisualBeatRef.current = 0;
     setQueuedSectionIndex(null); pendingQuantizedJumpRef.current = null;
@@ -1076,7 +1077,10 @@ export default function SoloPracticeRoomPage() {
       clickTimeoutRef.current = setTimeout(() => {
         clickTimeoutRef.current = null;
         const nowGlobal = getGlobalTime();
-        let jumpTime = nowGlobal + 150;
+        const sectionStartBeat = beatMapRef.current.sectionStartBeats[playableIndex] || 0;
+        const beatDurationMs = 60000 / (activeSongRef.current?.tempo || 75);
+        let jumpTime = nowGlobal + 150 -
+          (exactBeat === undefined ? 0 : (exactBeat - sectionStartBeat) * beatDurationMs);
         if (mdSectionStartTimeRef.current && activeSongRef.current && isPlayingRef.current && exactBeat === undefined) {
           const meter = getTimelineMeter(activeSongRef.current.section_timings);
           const measureDurationMs = (60 / (activeSongRef.current.tempo || 75)) * 1000 * meter.quarterBeatsPerMeasure;
@@ -1093,9 +1097,8 @@ export default function SoloPracticeRoomPage() {
           if (sectionsRef.current[playableIndex] && msToNextBarline >= 300) {
             playGuideCue(sectionsRef.current[playableIndex].section_name);
           }
-        } else { executeJumpNow(0, playableIndex, jumpTime, false, "explicit-jump"); }
-      }, exactBeat !== undefined ? 0 : 260);
-    }
+        } else { executeJumpNow(0, playableIndex, jumpTime, false, "explicit-jump", exactBeat); }
+      }, exactBeat !== undefined ? 0 : 260);    }
   }
 
   const runtimeSemitoneDelta = useMemo(() => {
@@ -1320,14 +1323,14 @@ export default function SoloPracticeRoomPage() {
   }
 
   function cycleSoloView() {
-    const modes = ["sheet", "stack", "tracks"] as const;
-    const current = isTracksMode ? "tracks" : isSimplifiedMode ? "stack" : "sheet";
+    const modes = ["sheet", "stack", "tracks", "lyrics"] as const;
+    const current = isLyricsMode ? "lyrics" : isTracksMode ? "tracks" : isSimplifiedMode ? "stack" : "sheet";
     const next = modes[(modes.indexOf(current) + 1) % modes.length];
     setIsZenMode(false);
+    setIsLyricsMode(next === "lyrics");
     setIsTracksMode(next === "tracks");
     setIsSimplifiedMode(next === "stack");
   }
-
   function setStoppedSoloPosition(beat: number) {
     const song = activeSongRef.current;
     if (!song) return;
@@ -1477,6 +1480,7 @@ export default function SoloPracticeRoomPage() {
 
     if (effective === "local" && songId && activeSongRef.current) {
       setIsStemsLoading(true);
+      setLocalAudioError(null);
       void resolveSongAudioStems(
         realUserId,
         songId,
@@ -1488,6 +1492,9 @@ export default function SoloPracticeRoomPage() {
         .then(async (stems) => {
           setStoredStems(stems);
           if (stems.length > 0) {
+            if (multitrack.getEngine().isPlaying) {
+              executeLocalResetSequence();
+            }
             await loadWhilePaused(
               stems.map((stem) => ({
                 id: stem.stemId,
@@ -1496,8 +1503,6 @@ export default function SoloPracticeRoomPage() {
                 sourceVersion: stem.updatedAt,
               })),
             );
-          } else if (isOnline) {
-            applyEffectiveSource("youtube");
           }
         })
         .catch((error: unknown) => {
@@ -1505,8 +1510,7 @@ export default function SoloPracticeRoomPage() {
           setLocalAudioError(error instanceof Error ? error.message : "Could not load local stems.");
         })
         .finally(() => setIsStemsLoading(false));
-    }
-  }
+    }  }
 
   function updateStemMidi(slot: StemSlot, action: "vol" | "mute" | "solo", value?: number) {
     if (audioSourceRef.current !== "local") return;
@@ -1726,8 +1730,39 @@ export default function SoloPracticeRoomPage() {
       {/* ✅ EXACT MATCH: Restored the flex-row container that wraps the SheetView and Scrubber[cite: 5] */}
       <div className="flex-1 flex flex-row w-full h-full relative" style={{ overscrollBehaviorX: 'none', touchAction: 'pan-y' }}>
         <div className="w-full h-full shrink-0 relative flex flex-col">
-          {isTracksMode ? (
-            <TracksView
+          {isLyricsMode ? (
+            <LyricsView
+              songAst={memoizedSongAstTree}
+              sectionTimings={activeSong?.section_timings}
+              currentSectionIndex={currentSectionIndex}
+              activeLineIndex={activeLineIndex}
+              activeRepeatIndex={0}
+              onSelectLine={(secIdx, lineIdx) => {
+                const targetSong = activeSongRef.current;
+                const targetSection = sectionsRef.current[secIdx];
+                if (!targetSong || !targetSection) {
+                  handleSectionInteractiveSelection(secIdx);
+                  return;
+                }
+                const lineCount = memoizedSongAstTree[secIdx]?.lines.length ?? 1;
+                const sectionStartBeat = beatMapRef.current.sectionStartBeats[secIdx] || 0;
+                const nextSectionStartBeat = beatMapRef.current.sectionStartBeats[secIdx + 1] ?? beatMapRef.current.totalBeats;
+                const beatInSection = getTimelineLineStartBeat(
+                  targetSong.section_timings,
+                  targetSection.section_name,
+                  lineCount,
+                  lineIdx,
+                );
+                const rawTargetBeat = sectionStartBeat + beatInSection;
+                const targetAbsoluteBeat =
+                  typeof nextSectionStartBeat === "number" && nextSectionStartBeat > sectionStartBeat
+                    ? Math.min(rawTargetBeat, Math.max(sectionStartBeat, nextSectionStartBeat - 0.001))
+                    : rawTargetBeat;
+                activeLineIndexRef.current = lineIdx;
+                setActiveLineIndex(lineIdx);
+                handleSectionInteractiveSelection(secIdx, undefined, targetAbsoluteBeat);
+              }}            />
+          ) : isTracksMode ? (            <TracksView
               midiZoomSteps={midiZoomSteps}
               activeSong={activeSong}
               sections={sections}
@@ -1816,8 +1851,8 @@ export default function SoloPracticeRoomPage() {
         onApplySmcStemPreset={keyboardMidiControls.applySmcStemPreset} midiError={keyboardMidiControls.midiError}
         isSettingsModalOpen={isSettingsModalOpen} setIsSettingsModalOpen={setIsSettingsModalOpen} localPresenceUser={localPresenceUser} onlineUsers={[]} handleToggleMusicDirectorMode={() => {}}
         showChords={showChords} setShowChords={setShowChords} chordFormat={chordFormat} setChordFormat={setChordFormat} isSimplifiedMode={isSimplifiedMode} setIsSimplifiedMode={setIsSimplifiedMode} isTracksMode={isTracksMode} setIsTracksMode={setIsTracksMode}
-        isZenMode={isZenMode} setIsZenMode={setIsZenMode} metronomeSoundType={metronomeSoundType} setMetronomeSoundType={setMetronomeSoundType}
-        lineSpacing={lineSpacing} setLineSpacing={setLineSpacing} lyricsFontSize={lyricsFontSize} setLyricsFontSize={setLyricsFontSize}
+        isLyricsMode={isLyricsMode} setIsLyricsMode={setIsLyricsMode}
+        isZenMode={isZenMode} setIsZenMode={setIsZenMode} metronomeSoundType={metronomeSoundType} setMetronomeSoundType={setMetronomeSoundType}        lineSpacing={lineSpacing} setLineSpacing={setLineSpacing} lyricsFontSize={lyricsFontSize} setLyricsFontSize={setLyricsFontSize}
         isMetronomeSoundEnabled={isMetronomeSoundEnabled} setIsMetronomeSoundEnabled={setIsMetronomeSoundEnabled} isDoubleMetronomeEnabled={isDoubleMetronomeEnabled} setIsDoubleMetronomeEnabled={setIsDoubleMetronomeEnabled}
         localClickVolume={localClickVolume} setLocalClickVolume={setLocalClickVolume}
         guideVolume={guideVolume} setGuideVolume={setGuideVolume}

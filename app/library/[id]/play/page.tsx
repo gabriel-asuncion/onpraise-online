@@ -39,9 +39,6 @@ import {
   useYouTubeSync,
 } from "../../../setlists/[id]/live/hooks/useYouTubeSync";
 import {
-  getSavedAudioSource,
-  refreshSavedAudioSource,
-  resolveEffectiveAudioSource,
   saveAudioSourcePreference,
   type AudioSourceMode,
 } from "../../../../lib/audio-source-preference";
@@ -154,7 +151,6 @@ export default function SoloPlaylistPlayerPage() {
   const [audioSource, setAudioSource] = useState<"youtube" | "local">("youtube");
   const [storedStems, setStoredStems] = useState<StoredAudioStem[]>([]);
   const [isStemsLoading, setIsStemsLoading] = useState(false);
-  const [localAudioError, setLocalAudioError] = useState<string | null>(null);
   const localStemsAvailable = multitrack.durationSeconds > 0;
   const savedAudioSourceRef = useRef<AudioSourceMode>("youtube");
   const audioSourceRef = useRef<"youtube" | "local">("youtube");
@@ -470,7 +466,16 @@ export default function SoloPlaylistPlayerPage() {
 
   const [isLyricsMode, setIsLyricsMode] = useState(false);
   const [isSettingsModalOpen, setIsSettingsModalOpen] = useState(false);
-  const [isChaptersModalOpen, setIsChaptersModalOpen] = useState(false);
+
+  const selectSoloViewMode = useCallback(
+    (mode: "sheet" | "stack" | "tracks" | "lyrics") => {
+      setIsLyricsMode(mode === "lyrics");
+      setIsTracksMode(mode === "tracks");
+      setIsSimplifiedMode(mode === "stack");
+      setIsSettingsModalOpen(false);
+    },
+    [setIsSimplifiedMode, setIsTracksMode],
+  );  const [isChaptersModalOpen, setIsChaptersModalOpen] = useState(false);
   const [isStructureModalOpen, setIsStructureModalOpen] = useState(false);
   const [draggedSectionIndex, setDraggedSectionIndex] = useState<number | null>(
     null,
@@ -488,7 +493,7 @@ export default function SoloPlaylistPlayerPage() {
   const [modalRoot, setModalRoot] = useState("G");
   const [modalAccidental, setModalAccidental] = useState<"" | "#" | "b">("");
 
-  const [audioLatencyOffsetMs, setAudioLatencyOffsetMs] = useState(0);
+  const audioLatencyOffsetMs = 0;
   const localClickOffset = useLocalClickOffset();
   const controlFeedback = useControlFeedback();
   const [midiZoomSteps, setMidiZoomSteps] = useState(0);
@@ -514,8 +519,6 @@ export default function SoloPlaylistPlayerPage() {
   useEffect(() => {
     metronomeSoundTypeRef.current = metronomeSoundType;
   }, [metronomeSoundType]);
-  const [isTestingSync, setIsTestingSync] = useState(false);
-  const [testVisualBeat, setTestVisualBeat] = useState(1);
   const [currentMeasureLength, setCurrentMeasureLength] = useState(4);
   const lastVisualMeasureLengthRef = useRef(4);
   const [explicitScrubBeat, setExplicitScrubBeat] = useState<number | null>(
@@ -622,7 +625,6 @@ export default function SoloPlaylistPlayerPage() {
   );
 
   const {
-    youtubeVideoId,
     isYtPlayerReady,
     ytPlayerRef,
     isYtPlayerReadyRef,
@@ -743,12 +745,12 @@ export default function SoloPlaylistPlayerPage() {
   const userExplicitlySelectedLocalRef = useRef(false);
   useEffect(() => {
     setIsYoutubeSyncEnabled(true);
-    if (isOnline && !userExplicitlySelectedLocalRef.current) {
-      audioSourceRef.current = "youtube";
-      setAudioSource("youtube");
-    } else if (!isOnline) {
+    if (!isOnline) {
       audioSourceRef.current = "local";
       setAudioSource("local");
+    } else if (!userExplicitlySelectedLocalRef.current && audioSourceRef.current !== "local") {
+      audioSourceRef.current = "youtube";
+      setAudioSource("youtube");
     }
   }, [isOnline, setIsYoutubeSyncEnabled]);
 
@@ -1876,15 +1878,6 @@ export default function SoloPlaylistPlayerPage() {
 
   return (
     <div className="absolute inset-0 flex flex-col bg-[#f8f9fa] overflow-hidden select-none">
-      {localAudioError && (
-        <p
-          role="alert"
-          className="relative z-40 bg-red-900 px-3 py-2 text-sm text-white"
-        >
-          {localAudioError}
-        </p>
-      )}
-
       {/* SOLO LIVE HEADER (Lobby & Multi-user Telemetry Disabled) */}
       <LiveHeader
         isSoloMode={true}
@@ -1920,6 +1913,21 @@ export default function SoloPlaylistPlayerPage() {
         getGlobalTime={getGlobalTime}
       />
 
+      {!isLyricsMode && (
+        <div className="fixed top-3 right-16 z-30 flex items-center gap-1.5">
+          <button
+            type="button"
+            onClick={() => {
+              setIsTracksMode(false);
+              setIsSimplifiedMode(false);
+              setIsLyricsMode(true);
+            }}
+            className="px-2.5 py-1 rounded-lg bg-zinc-900/90 hover:bg-zinc-800 border border-white/15 text-zinc-100 text-[11px] font-extrabold uppercase tracking-wider shadow cursor-pointer transition-colors"
+          >
+            Lyrics
+          </button>
+        </div>
+      )}
       {localClickOffset.showFeedback && (
         <ClickOffsetFeedback offsetMs={localClickOffset.offsetMs} />
       )}
@@ -1945,20 +1953,33 @@ export default function SoloPlaylistPlayerPage() {
 
       {/* VIEW ROUTER: Sheet (Default), Stack, Tracks, Lyrics */}
       {isLyricsMode ? (
-        <LyricsView
-          songAst={memoizedSongAstTree}
-          sectionTimings={activeSong?.section_timings}
-          currentSectionIndex={currentSectionIndex}
-          activeLineIndex={activeLineIndex}
-          activeRepeatIndex={activeRepeatIndex}
-          onSelectLine={(secIdx, lineIdx, repeatIdx = 0) => {
-            activeRepeatIndexRef.current = repeatIdx;
-            setActiveRepeatIndex(repeatIdx);
-            jumpToSoloLine(currentTrackIndex, secIdx, lineIdx);
-          }}
-        />
-      ) : isSimplifiedMode ? (
-        <div className="flex-1 w-full h-full relative overflow-hidden bg-surface">
+        <div className="flex-1 w-full h-full relative flex flex-col bg-zinc-950 overflow-hidden">
+          <div className="flex items-center justify-between px-4 py-2 border-b border-white/10 bg-zinc-950/90 z-20 shrink-0">
+            <span className="text-[11px] font-black uppercase tracking-widest text-zinc-400">
+              Lyrics View · {activeSong?.title || "Solo Track"}
+            </span>
+            <button
+              type="button"
+              onClick={() => setIsLyricsMode(false)}
+              className="px-3 py-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-white text-[11px] font-bold uppercase tracking-wider cursor-pointer transition-colors"
+            >
+              Exit Lyrics
+            </button>
+          </div>
+          <LyricsView
+            songAst={memoizedSongAstTree}
+            sectionTimings={activeSong?.section_timings}
+            currentSectionIndex={currentSectionIndex}
+            activeLineIndex={activeLineIndex}
+            activeRepeatIndex={activeRepeatIndex}
+            onSelectLine={(secIdx, lineIdx, repeatIdx = 0) => {
+              activeRepeatIndexRef.current = repeatIdx;
+              setActiveRepeatIndex(repeatIdx);
+              jumpToSoloLine(currentTrackIndex, secIdx, lineIdx);
+            }}
+          />
+        </div>
+      ) : isSimplifiedMode ? (        <div className="flex-1 w-full h-full relative overflow-hidden bg-surface">
           <SimplifiedStackView
             setlistAst={memoizedSetlistAst.map((item, idx) =>
               idx === currentTrackIndex
@@ -2124,7 +2145,27 @@ export default function SoloPlaylistPlayerPage() {
         isTracksMode={isTracksMode}
         setIsTracksMode={setIsTracksMode}
         isLyricsMode={isLyricsMode}
-        setIsLyricsMode={setIsLyricsMode}
+        setIsLyricsMode={(val) => {
+          if (val) {
+            selectSoloViewMode("lyrics");
+          } else {
+            setIsLyricsMode(false);
+          }
+        }}
+        // setIsSimplifiedMode={(val) => {
+        //   if (val) {
+        //     selectSoloViewMode("stack");
+        //   } else {
+        //     setIsSimplifiedMode(false);
+        //   }
+        // }}
+        // setIsTracksMode={(val) => {
+        //   if (val) {
+        //     selectSoloViewMode("tracks");
+        //   } else {
+        //     setIsTracksMode(false);
+        //   }
+        // }}        
         metronomeSoundType={metronomeSoundType}
         setMetronomeSoundType={setMetronomeSoundType}
         lineSpacing={lineSpacing}
@@ -2133,8 +2174,6 @@ export default function SoloPlaylistPlayerPage() {
         setLyricsFontSize={setLyricsFontSize}
         isMetronomeSoundEnabled={isMetronomeSoundEnabled}
         setIsMetronomeSoundEnabled={setIsMetronomeSoundEnabled}
-        isDoubleMetronomeEnabled={isDoubleMetronomeEnabled}
-        setIsDoubleMetronomeEnabled={setIsDoubleMetronomeEnabled}
         localClickVolume={localClickVolume}
         setLocalClickVolume={setLocalClickVolume}
         guideVolume={guideVolume}
@@ -2145,11 +2184,6 @@ export default function SoloPlaylistPlayerPage() {
         setMixerSolos={setMixerSolos}
         onToggleMixerMute={(ch) => toggleMixerMute(ch, activeMixerBusChannels)}
         onToggleMixerSolo={(ch) => toggleMixerSolo(ch, activeMixerBusChannels)}
-        audioLatencyOffsetMs={audioLatencyOffsetMs}
-        setAudioLatencyOffsetMs={setAudioLatencyOffsetMs}
-        isTestingSync={isTestingSync}
-        setIsTestingSync={setIsTestingSync}
-        testVisualBeat={testVisualBeat}
         activeSong={activeSong}
         isYoutubeSyncEnabled={isYoutubeSyncEnabled}
         setIsYoutubeSyncEnabled={setIsYoutubeSyncEnabled}
@@ -2158,8 +2192,6 @@ export default function SoloPlaylistPlayerPage() {
         isClickGuideHardPannedRight={isClickGuideHardPannedRight}
         setIsClickGuideHardPannedRight={setIsClickGuideHardPannedRight}
         canEditSong={canEditSong}
-        isRecording={false}
-        setIsRecordModalOpen={() => {}}
         isPlayingFlow={isPlayingFlow}
         router={router}
         handleOpenTransposerModal={() => setIsTransposerOpen(true)}

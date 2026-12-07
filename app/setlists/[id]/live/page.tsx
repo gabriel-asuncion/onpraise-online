@@ -16,7 +16,6 @@ import {
   getNextTimelineBeat,
   getTimelineCalloutEvents,
   getTimelineDurationBeats,
-  getTimelineMeasureBeat,
   getTimelineLineStartBeat,
   getTimelinePosition,
   getTimelineMeter,
@@ -40,7 +39,7 @@ import { useHardwareClock } from "./hooks/useHardwareClock";
 import { useKeyboardMidiControls, type ControlActionId, type MixerLedActionId } from "./hooks/useKeyboardMidiControls";
 import { useLocalClickOffset } from "./hooks/useLocalClickOffset";
 import { useControlFeedback } from "./hooks/useControlFeedback";
-import { getMetronomePulse, getMetronomeStep, isClickVolumeMuted, METRONOME_PATTERNS, METRONOME_SPEEDS, type MetronomePattern, type MetronomeSpeed } from "../../../../lib/metronome";
+import { getMetronomeStep, isClickVolumeMuted, METRONOME_PATTERNS, METRONOME_SPEEDS, type MetronomePattern, type MetronomeSpeed } from "../../../../lib/metronome";
 
 import { LiveHeader } from "./components/LiveHeader";
 import { EqualizerStatus } from "./components/EqualizerStatus";
@@ -219,7 +218,7 @@ export default function SetlistPerformanceRoomPage() {
   const {
     lyricsFontSize, setLyricsFontSize, showChords, setShowChords, chordFormat, setChordFormat,
     isSimplifiedMode, setIsSimplifiedMode, isTracksMode, setIsTracksMode, lineSpacing, setLineSpacing,
-    isMetronomeSoundEnabled, setIsMetronomeSoundEnabled, isMetronomeSoundEnabledRef,
+    isMetronomeSoundEnabled, setIsMetronomeSoundEnabled,
     isDoubleMetronomeEnabled, setIsDoubleMetronomeEnabled, isDoubleMetronomeEnabledRef,
     localClickVolume, setLocalClickVolume, localClickVolumeRef,
     guideVolume, setGuideVolume, guideVolumeRef,
@@ -250,8 +249,8 @@ export default function SetlistPerformanceRoomPage() {
 
   const {
     loading, loadState, loadingStatus, retryLoad, setlistName, setlistEventName, setlistTeamId, setlistTrackTitles, tracksList, setTracksList, tracksListRef,
-    currentTrackIndex, setCurrentTrackIndex, currentTrackIndexRef,
-    activeSong, setActiveSong, activeSongRef,
+    currentTrackIndex, currentTrackIndexRef,
+    activeSong, activeSongRef,
     sections, setSections, sectionsRef,
     activeDisplayKey, setActiveDisplayKey,
     mountTargetSetlistTrackIndex
@@ -290,7 +289,7 @@ export default function SetlistPerformanceRoomPage() {
 
   const {
     onlineUsers, setOnlineUsers, localPresenceUser, setLocalPresenceUser, localPresenceUserRef,
-    isAdmin, isChannelSubscribedRef, realtimeChannelRef, handleToggleMusicDirectorMode
+    isChannelSubscribedRef, realtimeChannelRef, handleToggleMusicDirectorMode
   } = useLivePresence(supabase, simulatedUserId, simulatedRole, localMode);
 
   useEffect(() => {
@@ -332,7 +331,9 @@ export default function SetlistPerformanceRoomPage() {
       void refreshSavedAudioSource(stemUserId).then((source) => {
         if (!active || !source) return;
         savedAudioSourceRef.current = source;
-        changeAudioSource(resolveEffectiveAudioSource(source, true));
+        if (audioSourceRef.current !== "local" || source === "local") {
+          changeAudioSource(resolveEffectiveAudioSource(source, true));
+        }
       }).catch((e) => console.error("Could not sync audio source preference.", e));
     }
     return () => { active = false; };
@@ -469,7 +470,7 @@ export default function SetlistPerformanceRoomPage() {
             } catch {}
           }
         }
-      } else if (audioSourceRef.current === "local" && !localMode) {
+      } else if (audioSourceRef.current === "local" && !localMode && !isStemsLoadingRef.current && storedStems.length === 0) {
         changeAudioSource("youtube");
       }
     };
@@ -529,20 +530,20 @@ export default function SetlistPerformanceRoomPage() {
         preloadedActiveSongIdRef.current = null;
         isStemsLoadingRef.current = true;
         setIsStemsLoading(true);
+        setLocalAudioError(null);
         void preloadSongStemBundle(stemUserId, targetSong, undefined, true)
           .then((bundle) => {
             if (!bundle) return;
+            setStoredStems(bundle.storedStems);
             if (bundle.decodedStems.length > 0) {
               loadDecoded(bundle.decodedStems);
               preloadedActiveSongIdRef.current = targetSong.id;
-              setStoredStems(bundle.storedStems);
               setStemCacheGeneration((gen) => gen + 1);
-            } else if (!localMode) {
-              changeAudioSource("youtube");
             }
           })
           .catch((err) => {
             console.error("Could not auto-mount stems from linked folder.", err);
+            setLocalAudioError(err instanceof Error ? err.message : "Could not load local stems.");
           })
           .finally(() => {
             isStemsLoadingRef.current = false;
@@ -551,7 +552,6 @@ export default function SetlistPerformanceRoomPage() {
       }
     }
   }
-
   const [audioLatencyOffsetMs, setAudioLatencyOffsetMs] = useState<number>(0);
   const localClickOffset = useLocalClickOffset();
   const controlFeedback = useControlFeedback();
@@ -596,7 +596,7 @@ export default function SetlistPerformanceRoomPage() {
   const [mdRequest, setMdRequest] = useState<any | null>(null);
 
   // ✅ SURGICAL FIX: Missing State Variables
-  const [unreadMessageCount, setUnreadMessageCount] = useState(0);
+  const [, setUnreadMessageCount] = useState(0);
   const isUserLobbyOpenRef = useRef(isUserLobbyOpen);
 
   const [explicitScrubBeat, setExplicitScrubBeat] = useState<number | null>(null);
@@ -757,7 +757,7 @@ export default function SetlistPerformanceRoomPage() {
   const [isPlayingFlow, setIsPlayingFlow] = useState(false);
   const [playbackSessionId, setPlaybackSessionId] = useState(0);
   const [currentSectionIndex, setCurrentSectionIndex] = useState<number>(0);
-  const [currentBeat, setCurrentBeat] = useState<number>(1);
+  const [currentBeat] = useState<number>(1);
   const [tracksPlayheadBeat, setTracksPlayheadBeat] = useState(0);
   const midiScrubRef = useRef<{ beat: number; time: number } | null>(null);
   const [midiBeatLight, setMidiBeatLight] = useState<number | null>(null);
@@ -2844,7 +2844,7 @@ export default function SetlistPerformanceRoomPage() {
       return;
     }
 
-    const commandRevision = ++playbackCommandRevisionRef.current;
+    playbackCommandRevisionRef.current += 1;
     const result = mountTargetSetlistTrackIndex(nextTrackIndex);
     if (!result) return;
     
@@ -3726,7 +3726,7 @@ export default function SetlistPerformanceRoomPage() {
           sectionTimings={activeSong?.section_timings}
           currentSectionIndex={currentSectionIndex}
           activeLineIndex={activeLineIndex}
-          onSelectLine={(targetSectionIndex, targetLineIndex) => {
+          onSelectLine={(targetSectionIndex, targetLineIndex, targetRepeatIndex = 0) => {
             if (!hasCurrentPlaybackAuthority()) {
               setIsMdLockModalOpen(true);
               return;
@@ -3745,15 +3745,21 @@ export default function SetlistPerformanceRoomPage() {
               : astTreeRef.current;
             if (!targetSong || !targetSections[targetSectionIndex]) return;
 
+            const sectionName = targetSections[targetSectionIndex].section_name;
             const sectionStartBeat = beatMapRef.current.sectionStartBeats[targetSectionIndex] || 0;
+            const nextSectionStartBeat =
+              beatMapRef.current.sectionStartBeats[targetSectionIndex + 1] ?? beatMapRef.current.totalBeats;
             const beatInSection = getTimelineLineStartBeat(
               targetSong.section_timings,
-              targetSections[targetSectionIndex].section_name,
+              sectionName,
               targetAstTree[targetSectionIndex]?.lines.length ?? 1,
               targetLineIndex
             );
-            const targetAbsoluteBeat = sectionStartBeat + beatInSection;
-            const beatDurationMs = 60000 / (targetSong.tempo || 75);
+            const rawTargetBeat = sectionStartBeat + beatInSection;
+            const targetAbsoluteBeat =
+              typeof nextSectionStartBeat === "number" && nextSectionStartBeat > sectionStartBeat
+                ? Math.min(rawTargetBeat, Math.max(sectionStartBeat, nextSectionStartBeat - 0.001))
+                : rawTargetBeat;            const beatDurationMs = 60000 / (targetSong.tempo || 75);
             const jumpTime = getGlobalTime() - (targetAbsoluteBeat - sectionStartBeat) * beatDurationMs;
 
             setExplicitScrubBeat(targetAbsoluteBeat);
@@ -3772,8 +3778,7 @@ export default function SetlistPerformanceRoomPage() {
                 action: "JUMP",
                 trackIndex: targetTrackIndex,
                 sectionIndex: targetSectionIndex,
-                mdSectionStartTime: jumpTime,
-                exactBeat: targetAbsoluteBeat
+                mdSectionStartTime: jumpTime,                exactBeat: targetAbsoluteBeat
               });
             }
           }}

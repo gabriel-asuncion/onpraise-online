@@ -210,9 +210,12 @@ export function VolumeMixerModal({
   const [linkedFolderName, setLinkedFolderName] = useState<string | null>(null);
   const [folderNeedsPermission, setFolderNeedsPermission] = useState(false);
   const [preloadStatus, setPreloadStatus] = useState<string | null>(null);
+  const [stemLeftEnabled, setStemLeftEnabled] = useState(true);
+  const [stemRightEnabled, setStemRightEnabled] = useState(true);
   const [isDriveOpen, setIsDriveOpen] = useState(false);
-  const [driveFiles, setDriveFiles] = useState<DriveStemFile[]>([]);
-  const [driveLoading, setDriveLoading] = useState(false);
+
+
+  const [driveFiles, setDriveFiles] = useState<DriveStemFile[]>([]);  const [driveLoading, setDriveLoading] = useState(false);
   const [driveSearch, setDriveSearch] = useState("");
   const [driveStatus, setDriveStatus] = useState<string | null>(null);
   const [driveProgress, setDriveProgress] = useState<{
@@ -235,6 +238,17 @@ export function VolumeMixerModal({
   const getEngine = multitrack?.getEngine;
   const loadWhilePaused = multitrack?.loadWhilePaused;
 
+  useEffect(() => {
+    try {
+      getEngine?.().setMasterChannelCut("left", !stemLeftEnabled);
+    } catch {}
+  }, [getEngine, stemLeftEnabled]);
+
+  useEffect(() => {
+    try {
+      getEngine?.().setMasterChannelCut("right", !stemRightEnabled);
+    } catch {}
+  }, [getEngine, stemRightEnabled]);
   const reportError = useCallback((reason: unknown) => {
     if (reason instanceof DOMException && reason.name === "AbortError") return;
     console.error("Stage mixer local audio error:", reason);
@@ -897,55 +911,234 @@ export function VolumeMixerModal({
                 engineMasterMuted = engine.isMasterMuted;
               }
             } catch {}
+            const clickGuideVal = (localClickVolume + guideVolume) / 2;
+            const clickGuideLeftEnabled = !isClickGuideHardPannedRight;
+            const clickGuideRightEnabled = true;
+            const activeSongStems = stems.filter(
+              (stem) => stem.ownerId === userId && stem.songId === songId,
+            );
+            const anyStemSolo = mixes.some((item) => item.solo);
             return (
-              <>
-                <FaderChannel
-                  id="clickGuide"
-                  label="Click & Guide"
-                  val={(localClickVolume + guideVolume) / 2}
-                  setVal={(val) => {
-                    setLocalClickVolume(val);
-                    setGuideVolume(val);
-                  }}
-                  isMuted={mutes.click}
-                  isSoloed={mutes.guide}
-                  soloButtonAsMute={true}
-                  anySoloActive={anySoloActive}
-                  toggleMute={() => onToggleMixerMute ? onToggleMixerMute("click") : setMutes((p) => ({ ...p, click: !p.click }))}
-                  toggleSolo={() => onToggleMixerMute ? onToggleMixerMute("guide") : setMutes((p) => ({ ...p, guide: !p.guide }))}
-                  assignMode={assignMode}
-                  actions={{ vol: "clickVolume", mute: "clickMute", solo: "clickSolo" }}
-                  learningActionId={learningActionId}
-                  midiBindings={midiBindings}
-                  onStartMidiLearn={onStartMidiLearn}
-                  onClearMidiBinding={onClearMidiBinding}
-                />
-                <FaderChannel
-                  id="stemMaster"
-                  label="Stem Master"
-                  val={engineMasterVolume}
-                  setVal={(val) => {
-                    try {
-                      getEngine?.().setMasterVolume(val);
-                    } catch {}
-                  }}
-                  isMuted={engineMasterMuted}
-                  isSoloed={false}
-                  anySoloActive={anySoloActive}
-                  toggleMute={() => {
-                    try {
-                      getEngine?.().toggleMasterMute();
-                    } catch {}
-                  }}
-                  toggleSolo={() => {}}
-                  assignMode={assignMode}
-                  actions={{ vol: "guideVolume", mute: "guideMute", solo: "guideSolo" }}
-                  learningActionId={learningActionId}
-                  midiBindings={midiBindings}
-                  onStartMidiLearn={onStartMidiLearn}
-                  onClearMidiBinding={onClearMidiBinding}
-                />
-              </>
+              <div className="w-full rounded-2xl border border-outline-variant/30 bg-surface-container p-3 space-y-3">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[10px] font-black uppercase tracking-widest text-on-surface">
+                    Loaded Stems ({activeSongStems.length})
+                  </span>
+                </div>
+
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                  <div className="bg-surface-container-low border border-outline-variant/40 rounded-xl p-2 flex flex-col items-center gap-1.5">
+                    <span className="text-[9px] font-black tracking-wider uppercase text-on-surface truncate max-w-full">
+                      Click &amp; Guide
+                    </span>
+                    <span className="text-[9px] font-mono font-bold text-on-surface-variant tabular-nums">
+                      {Math.round(clickGuideVal * 100)}%
+                    </span>
+                    <input
+                      type="range"
+                      min="0"
+                      max="1"
+                      step="0.02"
+                      value={clickGuideVal}
+                      onChange={(e) => {
+                        const nextVal = parseFloat(e.target.value);
+                        setLocalClickVolume(nextVal);
+                        setGuideVolume(nextVal);
+                      }}
+                      className="w-full accent-[#2563eb] h-1.5 bg-surface-container-highest rounded-lg cursor-pointer"
+                    />
+                    <div className="flex items-center gap-1 w-full">
+                      <button
+                        type="button"
+                        aria-pressed={clickGuideLeftEnabled}
+                        onClick={() => setIsClickGuideHardPannedRight(clickGuideLeftEnabled)}
+                        className={`flex-1 py-0.5 rounded text-[9px] font-black uppercase cursor-pointer ${
+                          clickGuideLeftEnabled
+                            ? "bg-[#2563eb] text-white"
+                            : "bg-error text-white"
+                        }`}
+                      >
+                        L
+                      </button>
+                      <button
+                        type="button"
+                        aria-pressed={clickGuideRightEnabled}
+                        onClick={() => setIsClickGuideHardPannedRight(false)}
+                        className={`flex-1 py-0.5 rounded text-[9px] font-black uppercase cursor-pointer ${
+                          clickGuideRightEnabled
+                            ? "bg-[#2563eb] text-white"
+                            : "bg-error text-white"
+                        }`}
+                      >
+                        R
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="bg-surface-container-low border border-outline-variant/40 rounded-xl p-2 flex flex-col items-center gap-1.5">
+                    <span className="text-[9px] font-black tracking-wider uppercase text-on-surface truncate max-w-full">
+                      Stem Master
+                    </span>
+                    <span className="text-[9px] font-mono font-bold text-on-surface-variant tabular-nums">
+                      {engineMasterMuted ? "0%" : `${Math.round(engineMasterVolume * 100)}%`}
+                    </span>
+                    <input
+                      type="range"
+                      min="0"
+                      max="1"
+                      step="0.02"
+                      value={engineMasterVolume}
+                      onChange={(e) => {
+                        const nextVal = parseFloat(e.target.value);
+                        try {
+                          getEngine?.().setMasterVolume(nextVal);
+                          setMixes(getEngine?.().getStemMixes() ?? []);
+                        } catch {}
+                      }}
+                      className="w-full accent-[#2563eb] h-1.5 bg-surface-container-highest rounded-lg cursor-pointer"
+                    />
+                    <div className="flex items-center gap-1 w-full">
+                      <button
+                        type="button"
+                        aria-pressed={stemLeftEnabled}
+                        onClick={() => setStemLeftEnabled((prev) => !prev)}
+                        className={`flex-1 py-0.5 rounded text-[9px] font-black uppercase cursor-pointer ${
+                          stemLeftEnabled
+                            ? "bg-[#2563eb] text-white"
+                            : "bg-error text-white"
+                        }`}
+                      >
+                        L
+                      </button>
+                      <button
+                        type="button"
+                        aria-pressed={stemRightEnabled}
+                        onClick={() => setStemRightEnabled((prev) => !prev)}
+                        className={`flex-1 py-0.5 rounded text-[9px] font-black uppercase cursor-pointer ${
+                          stemRightEnabled
+                            ? "bg-[#2563eb] text-white"
+                            : "bg-error text-white"
+                        }`}
+                      >
+                        R
+                      </button>
+                    </div>
+                  </div>
+
+                  {STEM_MIDI_ACTION_GROUPS.map((group) => {
+                    const candidates = groups[group.slot];
+                    const stem = candidates.length === 1 ? candidates[0] : undefined;
+                    const mix = mixes.find(
+                      (item) => item.id === stem?.stemId && item.sourceVersion === stem?.updatedAt,
+                    );
+                    const hasSlotStem = Boolean(stem && mix);
+                    const vol = mix?.volume ?? 1;
+                    const muted = Boolean(mix?.muted);
+                    const solo = Boolean(mix?.solo);
+                    const audible = hasSlotStem && !muted && (!anyStemSolo || solo);
+
+                    return (
+                      <div
+                        key={group.slot}
+                        className={`bg-surface-container-low border rounded-xl p-2 flex flex-col items-center gap-1.5 ${
+                          hasSlotStem ? "border-outline-variant/40" : "border-outline-variant/15 opacity-50"
+                        }`}
+                      >
+                        <span className="text-[9px] font-black tracking-wider uppercase text-on-surface truncate max-w-full">
+                          {group.label}
+                        </span>
+                        <span className="text-[9px] font-mono font-bold text-on-surface-variant tabular-nums">
+                          {hasSlotStem ? `${Math.round((audible ? vol : 0) * 100)}%` : "--"}
+                        </span>
+                        <input
+                          type="range"
+                          min="0"
+                          max="1"
+                          step="0.02"
+                          disabled={!hasSlotStem}
+                          value={vol}
+                          onChange={(e) => stem && updateMix(stem.stemId, { volume: parseFloat(e.target.value) })}
+                          className="w-full accent-[#2563eb] h-1.5 bg-surface-container-highest rounded-lg cursor-pointer disabled:opacity-40"
+                        />
+                        <div className="flex items-center gap-1 w-full">
+                          <button
+                            type="button"
+                            disabled={!hasSlotStem}
+                            aria-pressed={muted}
+                            onClick={() => {
+                              if (!stem || !mix) return;
+                              if (multitrack?.toggleStemMute) {
+                                multitrack.toggleStemMute(stem.stemId);
+                                setMixes(multitrack.getEngine().getStemMixes());
+                              } else {
+                                updateMix(stem.stemId, { muted: !mix.muted });
+                              }
+                            }}
+                            className={`flex-1 py-0.5 rounded text-[9px] font-black uppercase cursor-pointer disabled:opacity-40 ${
+                              muted ? "bg-error text-white" : "bg-surface-container-highest text-on-surface-variant"
+                            }`}
+                          >
+                            M
+                          </button>
+                          <button
+                            type="button"
+                            disabled={!hasSlotStem}
+                            aria-pressed={solo}
+                            onClick={() => {
+                              if (!stem || !mix) return;
+                              if (multitrack?.toggleStemSolo) {
+                                multitrack.toggleStemSolo(stem.stemId);
+                                setMixes(multitrack.getEngine().getStemMixes());
+                              } else {
+                                updateMix(stem.stemId, { solo: !mix.solo });
+                              }
+                            }}
+                            className={`flex-1 py-0.5 rounded text-[9px] font-black uppercase cursor-pointer disabled:opacity-40 ${
+                              solo ? "bg-amber-400 text-zinc-950" : "bg-surface-container-highest text-on-surface-variant"
+                            }`}
+                          >
+                            S
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+
+                {activeSongStems.length > 0 && (
+                  <details className="group rounded-xl border border-outline-variant/25 bg-surface-container-low overflow-hidden">
+                    <summary className="flex items-center justify-between gap-2 px-3 py-2 text-[10px] font-black uppercase tracking-wider text-on-surface-variant hover:text-on-surface cursor-pointer list-none select-none">
+                      <span>Linked Stem Files ({activeSongStems.length})</span>
+                      <span className="material-symbols-outlined !text-[16px] transition-transform group-open:rotate-180">
+                        expand_more
+                      </span>
+                    </summary>
+                    <div className="divide-y divide-outline-variant/20 border-t border-outline-variant/20">
+                      {activeSongStems.map((stem) => (
+                        <div key={stem.stemId} className="flex items-center justify-between gap-2 px-3 py-2">
+                          <span className="text-xs font-bold text-on-surface truncate flex-1">{stem.fileName}</span>
+                          <span className="text-[10px] font-bold uppercase text-primary px-2 py-0.5 rounded bg-surface-container border border-outline-variant/30">
+                            {stem.role || "other"}
+                          </span>
+                          <button
+                            type="button"
+                            disabled={busy || playing || !multitrack}
+                            onClick={() => void run(async (signal) => {
+                              if (!userId || !songId) throw new Error("Select a song and sign in first.");
+                              await removeSongAudioStem(userId, songId, stem.stemId);
+                              await reload(signal);
+                            })}
+                            className="w-7 h-7 rounded-lg bg-error/15 text-error hover:bg-error hover:text-white flex items-center justify-center cursor-pointer text-xs font-bold disabled:opacity-40"
+                            title="Remove Stem"
+                          >
+                            ✕
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  </details>
+                )}
+              </div>
             );
           })() : (
             <>
@@ -974,110 +1167,7 @@ export function VolumeMixerModal({
             toggleSolo={() => onToggleMixerSolo ? onToggleMixerSolo("yt") : setSolos(p => ({...p, yt: !p.yt}))}
             assignMode={assignMode} actions={{ vol: "youtubeVolume", mute: "youtubeMute", solo: "youtubeSolo" }}
             learningActionId={learningActionId} midiBindings={midiBindings} onStartMidiLearn={onStartMidiLearn} onClearMidiBinding={onClearMidiBinding}
-          /> : STEM_MIDI_ACTION_GROUPS.map((group) => {
-            const candidates = groups[group.slot];
-            const stem = candidates.length === 1 ? candidates[0] : undefined;
-            const mix = mixes.find((item) => item.id === stem?.stemId && item.sourceVersion === stem?.updatedAt);
-            const anyStemSolo = mixes.some((item) => item.solo);
-            return <FaderChannel key={group.slot} id={group.slot} label={group.label}
-              val={mix?.volume ?? 1} isMuted={mix?.muted ?? false} isSoloed={mix?.solo ?? false} anySoloActive={anyStemSolo}
-              setVal={(volume) => stem && updateMix(stem.stemId, { volume })}
-              toggleMute={() => {
-                if (!stem || !mix) return;
-                if (multitrack?.toggleStemMute) {
-                  multitrack.toggleStemMute(stem.stemId);
-                  setMixes(multitrack.getEngine().getStemMixes());
-                } else {
-                  updateMix(stem.stemId, { muted: !mix.muted });
-                }
-              }}
-              toggleSolo={() => {
-                if (!stem || !mix) return;
-                if (multitrack?.toggleStemSolo) {
-                  multitrack.toggleStemSolo(stem.stemId);
-                  setMixes(multitrack.getEngine().getStemMixes());
-                } else {
-                  updateMix(stem.stemId, { solo: !mix.solo });
-                }
-              }}
-              disabled={!stem || !mix} meterActive={playing && Boolean(mix)} assignMode={assignMode} actions={group} learningActionId={learningActionId}
-              midiBindings={midiBindings} onStartMidiLearn={onStartMidiLearn} onClearMidiBinding={onClearMidiBinding}
-              top={<div className="w-full flex flex-col items-center gap-1 text-[9px] text-zinc-300">
-                {candidates.length > 1 ? <div className="w-full text-amber-300 text-center">Conflict ({candidates.length})
-                  {candidates.map((candidate) => <div key={candidate.stemId} className="flex items-center justify-between gap-1 px-1">
-                    <span className="truncate" title={candidate.fileName}>{candidate.fileName}</span>
-                    <button type="button" aria-label={`Clear ${candidate.fileName}`} disabled={busy || playing || !multitrack} onClick={() => void run(async (signal) => {
-                      if (!userId || !songId) throw new Error("Select a song and sign in first.");
-                      await removeSongAudioStem(userId, songId, candidate.stemId);
-                      await reload(signal);
-                    })}>×</button>
-                  </div>)}
-                </div> : stem ? (
-                  <div className="w-full flex items-center justify-between gap-1 rounded-md bg-[#262629] border border-white/5 px-2 py-1">
-                    <button
-                      type="button"
-                      title={`${stem.fileName} (Click to replace)`}
-                      disabled={busy || playing || !multitrack || !userId || !songId}
-                      onClick={() => { selectedSlot.current = group.slot; slotInput.current?.click(); }}
-                      className="truncate text-left font-medium text-zinc-200 hover:text-blue-300 disabled:opacity-50"
-                    >
-                      {stem.fileName}
-                    </button>
-                    <button
-                      type="button"
-                      aria-label={`Remove ${stem.fileName}`}
-                      title="Remove stem"
-                      disabled={busy || playing || !multitrack}
-                      onClick={() => void run(async (signal) => {
-                        if (!userId || !songId) throw new Error("Select a song and sign in first.");
-                        await removeSongAudioStem(userId, songId, stem.stemId);
-                        await reload(signal);
-                      })}
-                      className="shrink-0 text-zinc-500 hover:text-red-400 font-bold disabled:opacity-50"
-                    >
-                      ×
-                    </button>
-                  </div>
-                ) : (
-                  <button
-                    type="button"
-                    disabled={busy || playing || !multitrack || !userId || !songId}
-                    onClick={() => { selectedSlot.current = group.slot; slotInput.current?.click(); }}
-                    className="w-full rounded-md border border-dashed border-zinc-600/80 py-1 text-zinc-400 hover:border-blue-400/60 hover:text-blue-300 font-bold tracking-wider uppercase transition-colors disabled:opacity-40"
-                  >
-                    + Assign
-                  </button>
-                )}
-              </div>}
-            />;
-          })}
-        </div>
-        <div className="mx-4 mb-4 flex items-center justify-between gap-4 rounded-xl border border-[#3a3a3f] bg-[#29292d] px-4 py-3">
-          <div className="min-w-0">
-            <div className="text-[10px] font-black uppercase tracking-widest text-zinc-200">Click &amp; guide pan</div>
-            <div className="mt-1 text-[9px] font-bold uppercase tracking-wider text-zinc-500">
-              {isClickGuideHardPannedRight ? "Hard right" : "Center"}
-            </div>
-          </div>
-          <button
-            type="button"
-            role="switch"
-            aria-checked={isClickGuideHardPannedRight}
-            aria-label="Hard pan click and guide right"
-            onClick={() => setIsClickGuideHardPannedRight(!isClickGuideHardPannedRight)}
-            className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full border transition-colors ${
-              isClickGuideHardPannedRight
-                ? "border-blue-500 bg-blue-600 shadow-[0_0_12px_rgba(59,130,246,0.25)]"
-                : "border-[#4a4a50] bg-[#1a1a1e]"
-            }`}
-          >
-            <span
-              className={`inline-block h-4 w-4 rounded-full bg-white shadow transition-transform ${
-                isClickGuideHardPannedRight ? "translate-x-5" : "translate-x-1"
-              }`}
-            />
-          </button>
-        </div>
+          /> : null}        </div>
       </div>
     </div>
   );

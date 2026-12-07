@@ -1,4 +1,4 @@
-import type { StemRole } from "./offline-audio";
+import type { StemRole } from "./offline-audio.ts";
 
 export const STEM_SLOTS = [
   "drums", "bass", "keys", "other", "guitars", "vocals",

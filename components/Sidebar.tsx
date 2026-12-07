@@ -48,7 +48,7 @@ interface AssignedSetlist {
   youtubeId?: string | null; // ✅ SURGICAL FIX: Added field for thumbnail
 }
 
-export default function Sidebar() {
+export default function Sidebar({ isNavVisible }: { isNavVisible: boolean }) {
   const supabase = createClient();
   const pathname = usePathname();
   const router = useRouter(); 
@@ -97,7 +97,6 @@ export default function Sidebar() {
   const [positionRequestMessage, setPositionRequestMessage] = useState("");
   const [positionClock, setPositionClock] = useState<number | null>(null);
 
-  const [isNavVisible, setIsNavVisible] = useState(true);
   const [isPlaymodeActive, setIsPlaymodeActive] = useState(false);
   const [isUiFocused, setIsUiFocused] = useState(false); 
 
@@ -397,26 +396,6 @@ export default function Sidebar() {
     : getCooldownRemainingMs(positionStatus?.cooldown_until || null, positionClock);
 
   useEffect(() => {
-    let lastScrollY = 0;
-    let ticking = false;
-    const handleScroll = (e: Event) => {
-      const rawTarget = e.target instanceof HTMLElement ? e.target : null;
-      if (rawTarget?.closest("[data-no-nav-hide='true']")) return;
-      const target = (e.target as Document).scrollingElement || (e.target as HTMLElement);
-      const currentScrollY = target.scrollTop || window.scrollY || 0;
-      if (!ticking) {
-        window.requestAnimationFrame(() => {
-          if (currentScrollY > lastScrollY && currentScrollY > 50) setIsNavVisible(false); 
-          else if (currentScrollY < lastScrollY) setIsNavVisible(true);  
-          lastScrollY = currentScrollY;
-          ticking = false;
-        });
-        ticking = true;
-      }
-    };
-
-    window.addEventListener("scroll", handleScroll, { capture: true, passive: true });
-    
     const handlePlaymodeSignal = (e: Event) => setIsPlaymodeActive((e as CustomEvent<boolean>).detail);
     window.addEventListener("onpraise-playmode", handlePlaymodeSignal);
 
@@ -427,7 +406,6 @@ export default function Sidebar() {
     window.addEventListener("onpraise-open-account", handleOpenAccount as EventListener);
 
     return () => {
-      window.removeEventListener("scroll", handleScroll, { capture: true });
       window.removeEventListener("onpraise-playmode", handlePlaymodeSignal);
       window.removeEventListener("onpraise-ui-focus", handleFocusState);
       window.removeEventListener("onpraise-open-account", handleOpenAccount as EventListener);
@@ -517,7 +495,7 @@ export default function Sidebar() {
 
   return (
     <>
-      <aside className={`w-20 h-[100dvh] bg-surface-container-lowest border-r border-outline-variant/30 shrink-0 select-none z-40 sticky top-0 transition-all duration-300 flex-col items-center justify-between hidden md:flex ${isPlaymodeActive ? "-ml-20 opacity-0 pointer-events-none" : "ml-0 opacity-100"}`}>
+      <aside className={`w-20 h-[100dvh] bg-surface-container-lowest border-r border-outline-variant/30 shrink-0 select-none z-40 sticky top-0 transition-all duration-300 flex-col items-center justify-between hidden md:flex ${isPlaymodeActive ? "-ml-20 opacity-0 pointer-events-none" : "ml-0 opacity-100"}`} suppressHydrationWarning>
         <div className="flex flex-col items-center gap-8 w-full pt-6">
           <Link href="/dashboard" className="w-10 h-10 flex items-center justify-center transition-transform active:scale-95">
             <img src="/assets/logo.svg" className="w-9 h-9 object-contain" alt="Logo" />
@@ -554,23 +532,6 @@ export default function Sidebar() {
               return <Link key={item.href} href={item.href!} className={btnClass} title={item.label}>{content}</Link>;
             })}
           </div>
-        </div>
-
-        {/* Desktop & Tablet Bottom Account Trigger */}
-        <div className="pb-6 w-full px-2 flex justify-center">
-          <button
-            type="button"
-            onClick={() => void openAccountModal()}
-            className={`w-12 h-12 rounded-xl flex items-center justify-center transition-all duration-150 relative cursor-pointer ${
-              isAccountModalOpen
-                ? "bg-surface-container-high text-primary border border-outline-variant/30 scale-100 shadow-sm"
-                : "bg-transparent text-on-surface-variant hover:bg-surface-bright hover:text-on-surface hover:scale-105 border border-transparent"
-            }`}
-            aria-label="Account"
-            title="Account"
-          >
-            <span className="material-symbols-outlined text-[24px]">person</span>
-          </button>
         </div>
       </aside>
 

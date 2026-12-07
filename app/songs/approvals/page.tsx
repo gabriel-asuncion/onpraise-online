@@ -6,7 +6,8 @@ import { createClient } from "../../../utils/supabase/client";
 import { useEngine } from "../../context/EngineContext";
 import { useOnlineStatus } from "../../context/NetworkContext";
 import PageSkeleton from "../../../components/PageSkeleton";
-import { getSongContentType, SongContentType } from "../../setlists/[id]/live/utils/setlist-helpers";
+import SongContentTypeBadge from "../../../components/SongContentTypeBadge";
+import { getSongContentType } from "../../setlists/[id]/live/utils/setlist-helpers";
 
 interface PendingSong {
   id: string;
@@ -19,32 +20,6 @@ interface PendingSong {
   chordpro_content?: string;
   themes?: string;
 }
-
-const ContentTypeBadge = ({ type }: { type: SongContentType }) => {
-  if (type === "Empty") return null;
-
-  // The design uses a blue outline and background tint for the content type
-  const colorClasses = "bg-blue-500/10 border border-blue-500/40 text-blue-400"; 
-
-  return (
-    <span className={`h-5 px-2 rounded-full text-[8px] font-black uppercase tracking-widest inline-flex items-center justify-center gap-1 shadow-sm ${colorClasses}`}>
-      {type === "Chords + Lyrics" && (
-        <span className="flex items-center gap-0.5">
-          <span className="material-symbols-outlined leading-none" style={{ fontSize: '11px' }}>music_note</span>
-          <span className="text-[8px] leading-none opacity-60">+</span>
-          <span className="material-symbols-outlined leading-none" style={{ fontSize: '11px' }}>subject</span>
-        </span>
-      )}
-      {type === "Chords" && (
-        <span className="material-symbols-outlined leading-none" style={{ fontSize: '11px' }}>music_note</span>
-      )}
-      {type === "Lyrics" && (
-        <span className="material-symbols-outlined leading-none" style={{ fontSize: '11px' }}>subject</span>
-      )}
-      <span className="leading-none pt-px">{type === "Chords + Lyrics" ? "Chords + Lyrics" : type}</span>
-    </span>
-  );
-};
 
 export default function ApprovalsDashboardPage() {
   const supabase = createClient();
@@ -191,8 +166,18 @@ export default function ApprovalsDashboardPage() {
 
               return (
                 <article 
-                  key={song.id} 
-                  className={`relative overflow-hidden z-0 bg-[#18181A] rounded-2xl p-5 shadow-lg flex flex-col h-full transition-all duration-200 border border-zinc-800/80 hover:border-zinc-700 ${
+                  key={song.id}
+                  role="link"
+                  tabIndex={0}
+                  aria-label={`View ${song.title}`}
+                  onClick={() => router.push(`/songs/${song.id}`)}
+                  onKeyDown={(event) => {
+                    if (event.target === event.currentTarget && (event.key === "Enter" || event.key === " ")) {
+                      event.preventDefault();
+                      router.push(`/songs/${song.id}`);
+                    }
+                  }}
+                  className={`relative overflow-hidden z-0 bg-[#18181A] rounded-2xl p-5 shadow-lg flex flex-col h-full transition-all duration-200 border border-zinc-800/80 hover:border-zinc-700 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary ${
                     processingId === song.id ? "opacity-50 scale-[0.98] pointer-events-none" : ""
                   }`}
                 >
@@ -206,7 +191,7 @@ export default function ApprovalsDashboardPage() {
 
                   {/* Badges / Header Row */}
                   <div className="flex flex-wrap items-center gap-1.5 mb-4 relative z-10">
-                    <ContentTypeBadge type={contentType} />
+                    <SongContentTypeBadge type={contentType} variant="blue" />
 
                     <span className="h-5 inline-flex items-center justify-center gap-1 px-2 rounded-full bg-rose-500/10 text-rose-400 text-[8px] font-black uppercase tracking-widest border border-rose-500/30 shadow-sm">
                       <span className="material-symbols-outlined leading-none" style={{ fontSize: '11px' }}>schedule</span>
@@ -248,7 +233,10 @@ export default function ApprovalsDashboardPage() {
                   </div>
 
                   {/* Action Buttons Row */}
-                  <div className="mt-auto shrink-0 flex items-center justify-between bg-surface-container/75 backdrop-blur-md -mx-5 -mb-5 px-5 py-2.5 rounded-b-2xl border-t border-zinc-800/80 relative z-10 gap-2">
+                  <div
+                    onClick={(event) => event.stopPropagation()}
+                    className="mt-auto shrink-0 flex items-center justify-between bg-surface-container/75 backdrop-blur-md -mx-5 -mb-5 px-5 py-2.5 rounded-b-2xl border-t border-zinc-800/80 relative z-10 gap-2"
+                  >
                     
                     {/* ✅ SURGICAL FIX: Left: Reject & Feedback Action */}
                     <button 

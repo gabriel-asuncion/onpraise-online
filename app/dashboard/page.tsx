@@ -627,28 +627,6 @@ export default function DashboardPage() {
   return (
     <div className="bg-surface text-on-surface font-body-lead text-body-lead flex flex-col h-full w-full overflow-hidden">
       
-      {/* FIXED TOP HEADER */}
-      <header className="shrink-0 w-full z-50 bg-surface/85 backdrop-blur-xl border-b border-outline-variant/30 pt-safe">
-        <div className="h-14 px-4 flex items-center justify-between gap-2">
-          <div className="flex items-center gap-3">
-            <img alt="OnPraise Logo Mark" className="h-8 w-auto object-contain" src="/assets/logo.svg" />
-            <div className="flex flex-col">
-              <span className="font-headline-title-mobile text-[16px] text-on-surface tracking-tight leading-tight font-extrabold">OnPraise</span>
-              <span className="font-label-sm text-[11px] text-on-surface-variant leading-tight">Home</span>
-            </div>
-          </div>
-
-          <button
-            type="button"
-            onClick={() => window.dispatchEvent(new CustomEvent("onpraise-open-account"))}
-            aria-label="Account"
-            className="md:hidden w-9 h-9 rounded-full bg-surface-container-highest border border-outline-variant/30 flex items-center justify-center text-on-surface active:scale-95 transition-transform cursor-pointer"
-          >
-            <span className="material-symbols-outlined text-[20px]">person</span>
-          </button>
-        </div>
-      </header>
-
       {/* SINGLE ISOLATED SCROLL CANVAS */}
       <main className="flex-1 overflow-y-auto overflow-x-hidden relative w-full bg-surface custom-scrollbar">
         <div className="flex flex-col w-full gap-4 max-w-4xl mx-auto pb-[140px]">
