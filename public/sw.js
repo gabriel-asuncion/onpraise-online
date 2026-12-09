@@ -1,4 +1,5 @@
-const CACHE_NAME = "onpraise-offline-shell-v1";
+const CACHE_PREFIX = "onpraise-offline-shell-";
+const CACHE_NAME = `${CACHE_PREFIX}v2`;
 const CORE_ROUTES = ["/login", "/songs", "/dashboard"];
 const SOUND_FILES = [
   "Acapella", "Ad Lib", "Breakdown", "Bridge", "Chorus", "D_All In", "D_Bass",
@@ -13,7 +14,17 @@ const SOUND_FILES = [
 ].map((name) => `/sound_files/${encodeURIComponent(name)}.wav`);
 
 self.addEventListener("install", (event) => event.waitUntil(self.skipWaiting()));
-self.addEventListener("activate", (event) => event.waitUntil(self.clients.claim()));
+self.addEventListener("activate", (event) => {
+  event.waitUntil((async () => {
+    const cacheNames = await caches.keys();
+    await Promise.all(
+      cacheNames
+        .filter((name) => name.startsWith(CACHE_PREFIX) && name !== CACHE_NAME)
+        .map((name) => caches.delete(name))
+    );
+    await self.clients.claim();
+  })());
+});
 
 async function cacheRoute(cache, path) {
   const response = await fetch(path, { cache: "reload", credentials: "same-origin" });
@@ -83,7 +94,7 @@ self.addEventListener("fetch", (event) => {
   const url = new URL(request.url);
   if (request.method !== "GET" || url.origin !== self.location.origin) return;
   if (request.mode === "navigate") {
-    event.respondWith(fetch(request).catch(async () => {
+    event.respondWith(fetch(request, { cache: "no-cache" }).catch(async () => {
       if (url.pathname === "/") return Response.redirect(new URL("/songs", url.origin).href, 302);
       const cached = await caches.match(url.pathname);
       if (!cached && /^\/songs\/[^/]+\/edit$/.test(url.pathname)) {
@@ -96,7 +107,22 @@ self.addEventListener("fetch", (event) => {
     }));
     return;
   }
-  if (url.pathname.startsWith("/_next/static/") || url.pathname.startsWith("/sound_files/") || url.pathname === "/assets/logo.svg" || url.pathname === "/manifest.webmanifest") {
+  if (url.pathname.startsWith("/_next/static/")) {
+    event.respondWith((async () => {
+      const cache = await caches.open(CACHE_NAME);
+      try {
+        const response = await fetch(request, { cache: "no-cache" });
+        if (response.ok) await cache.put(request, response.clone());
+        return response;
+      } catch (error) {
+        const cached = await cache.match(request);
+        if (cached) return cached;
+        throw error;
+      }
+    })());
+    return;
+  }
+  if (url.pathname.startsWith("/sound_files/") || url.pathname === "/assets/logo.svg" || url.pathname === "/manifest.webmanifest") {
     event.respondWith(caches.match(request).then((cached) => cached || fetch(request)));
   }
 });

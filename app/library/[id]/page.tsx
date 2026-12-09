@@ -63,6 +63,7 @@ export default function PlaylistDetailPage() {
   const [catalogSongs, setCatalogSongs] = useState<any[]>([]);
   const [songSearchQuery, setSongSearchQuery] = useState("");
   const [isAddingSongId, setIsAddingSongId] = useState<string | null>(null);
+  const [openTrackMenuId, setOpenTrackMenuId] = useState<string | null>(null);
 
   const [isShareModalOpen, setIsShareModalOpen] = useState(false);
   const [teammates, setTeammates] = useState<TeammateOption[]>([]);
@@ -149,6 +150,7 @@ export default function PlaylistDetailPage() {
         playlist_id: playlist.id,
         song_id: song.id,
         sequence_order: nextOrder,
+        custom_key: null,
       });
       if (error) throw error;
       await supabase
@@ -346,19 +348,8 @@ export default function PlaylistDetailPage() {
               )}
             </div>
 
-            {/* ACTION BUTTONS ROW (Add Songs, Share, Play) */}
+            {/* ACTION BUTTONS ROW (Share, Play) */}
             <div className="flex items-center justify-center gap-4 pt-1">
-              <button
-                type="button"
-                onClick={() => void openAddSongsModal()}
-                title="Add Songs"
-                className="w-12 h-12 rounded-full bg-surface-container-high hover:bg-surface-bright border border-outline-variant/30 flex items-center justify-center text-on-surface active:scale-95 transition-all cursor-pointer"
-              >
-                <span className="material-symbols-outlined text-[22px]">
-                  playlist_add
-                </span>
-              </button>
-
               <button
                 type="button"
                 onClick={() => void openShareModal()}
@@ -426,7 +417,7 @@ export default function PlaylistDetailPage() {
               tracks.map((row, idx) => {
                 const song = row.songs;
                 if (!song) return null;
-                const effectiveKey = row.custom_key || song.original_key || "G";
+                const effectiveKey = song.original_key || "C";
 
                 return (
                   <div
@@ -451,46 +442,52 @@ export default function PlaylistDetailPage() {
                       </div>
                     </div>
 
-                    <div
-                      className="flex items-center gap-1 shrink-0"
-                      onClick={(e) => e.stopPropagation()}
-                    >
+                    <div className="relative shrink-0" onClick={(e) => e.stopPropagation()}>
                       <button
                         type="button"
-                        disabled={idx === 0}
-                        onClick={() => void handleMoveTrack(idx, -1)}
-                        className="w-8 h-8 rounded-lg hover:bg-surface-container-high text-on-surface-variant disabled:opacity-25 flex items-center justify-center cursor-pointer"
-                        title="Move up"
+                        onClick={() => setOpenTrackMenuId(openTrackMenuId === row.id ? null : row.id)}
+                        className="w-8 h-8 rounded-lg hover:bg-surface-container-high text-on-surface-variant flex items-center justify-center cursor-pointer"
+                        title="Song options"
+                        aria-label={`Options for ${song.title}`}
                       >
-                        <span className="material-symbols-outlined text-[18px]">
-                          arrow_upward
-                        </span>
+                        <span className="material-symbols-outlined text-[20px]">more_vert</span>
                       </button>
-                      <button
-                        type="button"
-                        disabled={idx === tracks.length - 1}
-                        onClick={() => void handleMoveTrack(idx, 1)}
-                        className="w-8 h-8 rounded-lg hover:bg-surface-container-high text-on-surface-variant disabled:opacity-25 flex items-center justify-center cursor-pointer"
-                        title="Move down"
-                      >
-                        <span className="material-symbols-outlined text-[18px]">
-                          arrow_downward
-                        </span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => void handleRemoveTrack(row.id)}
-                        className="w-8 h-8 rounded-lg hover:bg-error/15 text-on-surface-variant hover:text-error flex items-center justify-center cursor-pointer"
-                        title="Remove from playlist"
-                      >
-                        <span className="material-symbols-outlined text-[18px]">
-                          close
-                        </span>
-                      </button>
+                      {openTrackMenuId === row.id && (
+                        <div className="absolute right-0 top-10 z-30 w-44 rounded-xl border border-outline-variant/30 bg-surface-container-high p-1.5 shadow-2xl">
+                          <button type="button" disabled={idx === 0} onClick={() => {
+                            setOpenTrackMenuId(null);
+                            void handleMoveTrack(idx, -1);
+                          }} className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-xs font-bold text-on-surface hover:bg-surface-bright disabled:opacity-30">
+                            <span className="material-symbols-outlined text-[17px]">arrow_upward</span>Move up
+                          </button>
+                          <button type="button" disabled={idx === tracks.length - 1} onClick={() => {
+                            setOpenTrackMenuId(null);
+                            void handleMoveTrack(idx, 1);
+                          }} className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-xs font-bold text-on-surface hover:bg-surface-bright disabled:opacity-30">
+                            <span className="material-symbols-outlined text-[17px]">arrow_downward</span>Move down
+                          </button>
+                          <button type="button" onClick={() => {
+                            setOpenTrackMenuId(null);
+                            void handleRemoveTrack(row.id);
+                          }} className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-xs font-bold text-error hover:bg-error/10">
+                            <span className="material-symbols-outlined text-[17px]">delete</span>Remove song
+                          </button>
+                        </div>
+                      )}
                     </div>
                   </div>
                 );
               })
+            )}
+            {tracks.length > 0 && (
+              <button
+                type="button"
+                onClick={() => void openAddSongsModal()}
+                className="mt-2 flex w-full items-center justify-center gap-2 rounded-xl border border-dashed border-outline-variant/40 px-4 py-3 text-xs font-black uppercase tracking-wider text-primary hover:bg-primary/5"
+              >
+                <span className="material-symbols-outlined text-[18px]">add</span>
+                Add song
+              </button>
             )}
           </div>
         </div>

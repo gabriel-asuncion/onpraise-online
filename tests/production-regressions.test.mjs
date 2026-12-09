@@ -14,6 +14,7 @@ import { getPageProfileId, parseMidiProfiles, removePageProfileSelections, selec
 import { adjustLocalClickOffset, formatLocalClickOffset, getMidiFaderValue, getOffsetMidiBeat, isMidiActionAllowedInEq, matchesPairedMidiMapping, shouldTriggerMidiButton } from "../app/setlists/[id]/live/hooks/midiInput.ts";
 import { transposeDisplayKey } from "../app/setlists/[id]/live/utils/music-math.ts";
 import { getMetronomePulse, getMetronomeStep, getMissedClickSteps, isClickVolumeMuted } from "../lib/metronome.ts";
+import { estimateClockOffset, shouldHardAlignClock } from "../lib/timesync.ts";
 import {
   getAccountLandingPath,
   getEntryPath,
@@ -67,6 +68,19 @@ test("metronome speeds and patterns use the selected click grid", () => {
   assert.deepEqual([0, 1, 2, 3, 4].map((i) => getMetronomePulse(i, "double", "backbeat", 4)), [null, null, 2, null, null]);
   assert.deepEqual([0, 1, 2].map((i) => getMetronomePulse(i, "half", "default", 4)), [1, 2, 1]);
   assert.deepEqual([0, 1, 2, 3].map((i) => getMetronomePulse(i, "default", "backbeat", 3)), [null, 2, null, null]);
+});
+
+test("timesync prefers low-latency samples and hard-aligns whole-beat drift", () => {
+  assert.equal(estimateClockOffset([
+    { offset: 2400, roundTripTimeMs: 1800 },
+    { offset: 125, roundTripTimeMs: 95 },
+    { offset: 138, roundTripTimeMs: 80 },
+    { offset: 131, roundTripTimeMs: 72 },
+  ]), 131);
+  assert.equal(estimateClockOffset([{ offset: Number.NaN, roundTripTimeMs: 20 }]), null);
+  assert.equal(shouldHardAlignClock(25), false);
+  assert.equal(shouldHardAlignClock(320, 800), true);
+  assert.equal(shouldHardAlignClock(-1200, 600), true);
 });
 
 test("live beat lights use saved editor ranges and legacy mappings", () => {

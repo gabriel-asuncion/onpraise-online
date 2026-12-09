@@ -177,3 +177,42 @@ test("service worker reports actual progress and caches CSS font dependencies", 
   assert.equal(messages.at(-1).type, "PRECACHE_ERROR");
   assert.ok(messages.at(-1).message.includes("/songs/missing"));
 });
+
+test("service worker revalidates Next chunks before using its offline fallback", async () => {
+  const listeners = {};
+  const entries = new Map([
+    ["/_next/static/chunks/current.js", new Response("stale")],
+  ]);
+  const cache = {
+    match: async (key) => entries.get(typeof key === "string" ? key : new URL(key.url).pathname)?.clone(),
+    put: async (key, response) => entries.set(
+      typeof key === "string" ? key : new URL(key.url).pathname,
+      response.clone()
+    ),
+  };
+  const worker = {
+    location: { origin: "https://example.test" },
+    clients: { claim() {} },
+    skipWaiting() {},
+    addEventListener(type, callback) { listeners[type] = callback; },
+  };
+  vm.runInNewContext(await readFile(new URL("../public/sw.js", import.meta.url), "utf8"), {
+    self: worker,
+    fetch: async () => new Response("current"),
+    caches: { open: async () => cache, match: cache.match },
+    URL, Response, console,
+  });
+
+  let pending;
+  listeners.fetch({
+    request: {
+      method: "GET",
+      mode: "cors",
+      url: "https://example.test/_next/static/chunks/current.js",
+    },
+    respondWith: (promise) => { pending = promise; },
+  });
+
+  assert.equal(await (await pending).text(), "current");
+  assert.equal(await (await cache.match("/_next/static/chunks/current.js")).text(), "current");
+});

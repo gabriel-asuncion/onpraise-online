@@ -83,7 +83,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
           dangerouslySetInnerHTML={{
             __html: `
               if ('serviceWorker' in navigator) {
-                navigator.serviceWorker.register('/sw.js').catch(function(error) {
+                navigator.serviceWorker.register('/sw.js', { updateViaCache: 'none' }).catch(function(error) {
                   console.error('PWA service worker registration failed:', error);
                 });
               }

@@ -105,6 +105,75 @@ export function SettingsModal(props: SettingsModalProps) {
   const [elapsedStr, setElapsedStr] = React.useState("00:00:00");
   const [isMixerOpen, setIsMixerOpen] = React.useState(false);
   const [isMidiSetupOpen, setIsMidiSetupOpen] = React.useState(false);
+  const [activeTab, setActiveTab] = React.useState<"audio" | "display" | "advanced">("audio");
+  const [showApplyConfirm, setShowApplyConfirm] = React.useState(false);
+
+  type DraftSettings = {
+    showChords: boolean;
+    chordFormat: "Key" | "Numbers";
+    isSimplifiedMode: boolean;
+    isTracksMode: boolean;
+    isZenMode: boolean;
+    isLyricsMode: boolean;
+    lineSpacing: number;
+    lyricsFontSize: number;
+    isMetronomeSoundEnabled: boolean;
+    isDoubleMetronomeEnabled: boolean;
+    localClickVolume: number;
+    guideVolume: number;
+    youtubeVolume: number;
+    isYoutubeSyncEnabled: boolean;
+    metronomeSoundType: "blip" | "bell" | "block" | "glass";
+    isClickGuideHardPannedRight: boolean;
+    audioSource: "youtube" | "local";
+    audioLatencyOffsetMs: number;
+    mixerMutes: { click: boolean; guide: boolean; yt: boolean };
+    mixerSolos: { click: boolean; guide: boolean; yt: boolean };
+  };
+
+  const snapshotSettings = (): DraftSettings => ({
+    showChords: props.showChords,
+    chordFormat: props.chordFormat,
+    isSimplifiedMode: props.isSimplifiedMode,
+    isTracksMode: props.isTracksMode,
+    isZenMode: props.isZenMode ?? false,
+    isLyricsMode: props.isLyricsMode ?? false,
+    lineSpacing: props.lineSpacing,
+    lyricsFontSize: props.lyricsFontSize,
+    isMetronomeSoundEnabled: props.isMetronomeSoundEnabled,
+    isDoubleMetronomeEnabled: props.isDoubleMetronomeEnabled ?? false,
+    localClickVolume: props.localClickVolume,
+    guideVolume: props.guideVolume,
+    youtubeVolume: props.youtubeVolume,
+    isYoutubeSyncEnabled: props.isYoutubeSyncEnabled,
+    metronomeSoundType: props.metronomeSoundType,
+    isClickGuideHardPannedRight: props.isClickGuideHardPannedRight,
+    audioSource: props.audioSource ?? "youtube",
+    audioLatencyOffsetMs: props.audioLatencyOffsetMs ?? 0,
+    mixerMutes: { ...props.mixerMutes },
+    mixerSolos: { ...props.mixerSolos },
+  });
+
+  const [draft, setDraft] = React.useState<DraftSettings>(snapshotSettings);
+  const [initialDraft, setInitialDraft] = React.useState<DraftSettings>(snapshotSettings);
+  const isDirty = JSON.stringify(draft) !== JSON.stringify(initialDraft);
+
+  /* eslint-disable react-hooks/set-state-in-effect */
+  React.useEffect(() => {
+    if (!props.isSettingsModalOpen) return;
+    const next = snapshotSettings();
+    setInitialDraft(next);
+    setDraft(next);
+    setActiveTab("audio");
+    setShowApplyConfirm(false);
+  // Refresh only when the sheet transitions open; live prop changes must not overwrite staged edits.
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [props.isSettingsModalOpen]);
+  /* eslint-enable react-hooks/set-state-in-effect */
+
+  const updateDraft = <K extends keyof DraftSettings>(key: K, value: DraftSettings[K]) => {
+    setDraft((current) => ({ ...current, [key]: value }));
+  };
 
   // --- FLUID DISMISS ENGINE ---
   const [dragY, setDragY] = React.useState(0);
@@ -113,6 +182,10 @@ export function SettingsModal(props: SettingsModalProps) {
 
   const triggerClose = () => {
     if (isClosing) return;
+    if (isDirty) {
+      setShowApplyConfirm(true);
+      return;
+    }
     setIsClosing(true);
     setTimeout(() => {
       setIsClosing(false);
@@ -176,19 +249,82 @@ export function SettingsModal(props: SettingsModalProps) {
 
   const {
     localPresenceUser, onlineUsers, handleToggleMusicDirectorMode,
-    showChords, setShowChords, chordFormat, setChordFormat, isSimplifiedMode, setIsSimplifiedMode,
-    isZenMode = false, setIsZenMode, isLyricsMode = false, setIsLyricsMode, isSoloMode = false, isTracksMode, setIsTracksMode,
-    lineSpacing, setLineSpacing, lyricsFontSize, setLyricsFontSize,
-    isMetronomeSoundEnabled, setIsMetronomeSoundEnabled,
-    metronomeSoundType, setMetronomeSoundType, 
-    localClickVolume, setLocalClickVolume, guideVolume, setGuideVolume,
-    mixerMutes, setMixerMutes, mixerSolos, setMixerSolos,
-    onToggleMixerMute, onToggleMixerSolo,
+    isSoloMode = false,
     activeSong,
-    isYoutubeSyncEnabled, setIsYoutubeSyncEnabled,
-    youtubeVolume, setYoutubeVolume, canEditSong, isPlayingFlow, router, handleOpenTransposerModal, setIsStructureModalOpen,
+    canEditSong, isPlayingFlow, router, handleOpenTransposerModal, setIsStructureModalOpen,
     setIsRecordModalOpen 
   } = props;
+
+  const showChords = draft.showChords;
+  const chordFormat = draft.chordFormat;
+  const isSimplifiedMode = draft.isSimplifiedMode;
+  const isTracksMode = draft.isTracksMode;
+  const isZenMode = draft.isZenMode;
+  const isLyricsMode = draft.isLyricsMode;
+  const lineSpacing = draft.lineSpacing;
+  const lyricsFontSize = draft.lyricsFontSize;
+  const isMetronomeSoundEnabled = draft.isMetronomeSoundEnabled;
+  const metronomeSoundType = draft.metronomeSoundType;
+  const localClickVolume = draft.localClickVolume;
+  const guideVolume = draft.guideVolume;
+  const youtubeVolume = draft.youtubeVolume;
+  const isYoutubeSyncEnabled = draft.isYoutubeSyncEnabled;
+  const mixerMutes = draft.mixerMutes;
+  const mixerSolos = draft.mixerSolos;
+  const setShowChords = (value: boolean) => updateDraft("showChords", value);
+  const setChordFormat = (value: "Key" | "Numbers") => updateDraft("chordFormat", value);
+  const setIsSimplifiedMode = (value: boolean) => updateDraft("isSimplifiedMode", value);
+  const setIsTracksMode = (value: boolean) => updateDraft("isTracksMode", value);
+  const setIsZenMode = (value: boolean) => updateDraft("isZenMode", value);
+  const setIsLyricsMode = (value: boolean) => updateDraft("isLyricsMode", value);
+  const setLineSpacing = (value: number) => updateDraft("lineSpacing", value);
+  const setLyricsFontSize = (value: number) => updateDraft("lyricsFontSize", value);
+  const setIsMetronomeSoundEnabled = (value: boolean) => updateDraft("isMetronomeSoundEnabled", value);
+  const setMetronomeSoundType = (value: "blip" | "bell" | "block" | "glass") => updateDraft("metronomeSoundType", value);
+  const setLocalClickVolume = (value: number) => updateDraft("localClickVolume", value);
+  const setGuideVolume = (value: number) => updateDraft("guideVolume", value);
+  const setYoutubeVolume = (value: number) => updateDraft("youtubeVolume", value);
+  const setIsYoutubeSyncEnabled = (value: boolean) => updateDraft("isYoutubeSyncEnabled", value);
+  const setMixerMutes: React.Dispatch<React.SetStateAction<typeof mixerMutes>> = (value) =>
+    updateDraft("mixerMutes", typeof value === "function" ? value(draft.mixerMutes) : value);
+  const setMixerSolos: React.Dispatch<React.SetStateAction<typeof mixerSolos>> = (value) =>
+    updateDraft("mixerSolos", typeof value === "function" ? value(draft.mixerSolos) : value);
+
+  const closeWithoutApplying = () => {
+    setShowApplyConfirm(false);
+    setDraft(initialDraft);
+    setIsClosing(true);
+    setTimeout(() => {
+      setIsClosing(false);
+      setDragY(0);
+      props.setIsSettingsModalOpen(false);
+    }, 250);
+  };
+
+  const applyChanges = () => {
+    props.setShowChords(draft.showChords);
+    props.setChordFormat(draft.chordFormat);
+    props.setIsSimplifiedMode(draft.isSimplifiedMode);
+    props.setIsTracksMode(draft.isTracksMode);
+    props.setIsZenMode?.(draft.isZenMode);
+    props.setIsLyricsMode?.(draft.isLyricsMode);
+    props.setLineSpacing(draft.lineSpacing);
+    props.setLyricsFontSize(draft.lyricsFontSize);
+    props.setIsMetronomeSoundEnabled(draft.isMetronomeSoundEnabled);
+    props.setIsDoubleMetronomeEnabled?.(draft.isDoubleMetronomeEnabled);
+    props.setLocalClickVolume(draft.localClickVolume);
+    props.setGuideVolume(draft.guideVolume);
+    props.setYoutubeVolume(draft.youtubeVolume);
+    props.setIsYoutubeSyncEnabled(draft.isYoutubeSyncEnabled);
+    props.setMetronomeSoundType(draft.metronomeSoundType);
+    props.setIsClickGuideHardPannedRight(draft.isClickGuideHardPannedRight);
+    props.setAudioLatencyOffsetMs?.(draft.audioLatencyOffsetMs);
+    props.setMixerMutes(draft.mixerMutes);
+    props.setMixerSolos(draft.mixerSolos);
+    if (props.audioSource !== draft.audioSource) props.onAudioSourceChange?.(draft.audioSource);
+    setInitialDraft(draft);
+    closeWithoutApplying();
+  };
 
   const alternateMD = onlineUsers.find(u => u.isMD && u.id !== localPresenceUser?.id);
   const isMDActive = localPresenceUser?.isMD;
@@ -231,8 +367,25 @@ export function SettingsModal(props: SettingsModalProps) {
           )}
         </div>
 
+        <div className="grid grid-cols-3 gap-1 border-b border-outline-variant/20 bg-surface-container-low px-4 py-2">
+          {(["audio", "display", "advanced"] as const).map((tab) => (
+            <button
+              key={tab}
+              type="button"
+              onClick={() => setActiveTab(tab)}
+              className={`rounded-lg py-2 text-xs font-black capitalize transition-colors ${
+                activeTab === tab ? "bg-primary text-on-primary" : "text-on-surface-variant hover:bg-surface-container-high"
+              }`}
+            >
+              {tab === "advanced" ? "Advanced" : tab}
+            </button>
+          ))}
+        </div>
+
         <div className="flex-1 overflow-y-auto p-4 md:p-6 space-y-6 custom-scrollbar pb-12">
           
+          {activeTab === "audio" && (
+            <>
           {/* ======================================= */}
           {/* PERFORMANCE AUTHORIZATION & MIXER       */}
           {/* ======================================= */}
@@ -277,15 +430,19 @@ export function SettingsModal(props: SettingsModalProps) {
                 <span className="material-symbols-outlined text-[18px] text-on-surface-variant">chevron_right</span>
               </button>
               {props.onAudioSourceChange && <div className="grid grid-cols-2 gap-1 rounded-lg border border-outline-variant/20 bg-surface-container p-1" role="group" aria-label="Audio source">
-                <button type="button" aria-pressed={(props.audioSource ?? "youtube") === "youtube"} aria-disabled={!isOnline}
-                  className={`rounded-md py-2 text-xs ${props.audioSource !== "local" ? btnActive : btnInactive} ${!isOnline ? "opacity-50 cursor-not-allowed" : ""}`}
-                  onClick={() => isOnline ? props.onAudioSourceChange?.("youtube") : openNoConnectionModal("YouTube playback")}>YouTube</button>
-                <button type="button" aria-pressed={props.audioSource === "local"} className={`rounded-md py-2 text-xs ${props.audioSource === "local" ? btnActive : btnInactive}`}
-                  onClick={() => props.onAudioSourceChange?.("local")}>Local / Stems</button>
+                <button type="button" aria-pressed={draft.audioSource === "youtube"} aria-disabled={!isOnline}
+                  className={`rounded-md py-2 text-xs ${draft.audioSource !== "local" ? btnActive : btnInactive} ${!isOnline ? "opacity-50 cursor-not-allowed" : ""}`}
+                  onClick={() => isOnline ? updateDraft("audioSource", "youtube") : openNoConnectionModal("YouTube playback")}>YouTube</button>
+                <button type="button" aria-pressed={draft.audioSource === "local"} className={`rounded-md py-2 text-xs ${draft.audioSource === "local" ? btnActive : btnInactive}`}
+                  onClick={() => updateDraft("audioSource", "local")}>Local / Stems</button>
               </div>}
             </div>
           </div>
+            </>
+          )}
 
+          {activeTab === "display" && (
+            <>
           {/* ======================================= */}
           {/* DISPLAY OPTIONS                         */}
           {/* ======================================= */}
@@ -353,7 +510,11 @@ export function SettingsModal(props: SettingsModalProps) {
               </div>
             </div>
           </div>
+            </>
+          )}
 
+          {activeTab === "advanced" && (
+            <>
           {/* ======================================= */}
           {/* STAGE AUTOMATION & SYNC                 */}
           {/* ======================================= */}
@@ -397,10 +558,10 @@ export function SettingsModal(props: SettingsModalProps) {
                     disabled={isOnline && !isMDActive}
                     aria-disabled={!isOnline || !isMDActive}
                     onClick={() => !isOnline ? openNoConnectionModal("YouTube sync") : setIsYoutubeSyncEnabled(!isYoutubeSyncEnabled)}
-                    className={`relative inline-flex h-7 w-12 items-center rounded-full p-0.5 transition-colors focus:outline-none cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed ${isYoutubeSyncEnabled && props.audioSource !== "local" ? 'bg-[#2563eb]' : 'bg-surface-container-highest'}`} 
+                    className={`relative inline-flex h-7 w-12 items-center rounded-full p-0.5 transition-colors focus:outline-none cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed ${isYoutubeSyncEnabled && draft.audioSource !== "local" ? 'bg-[#2563eb]' : 'bg-surface-container-highest'}`}
                     type="button"
                   >
-                    <span className={`inline-block h-6 w-6 transform rounded-full bg-white transition-transform duration-200 ease-in-out shadow-sm ${isYoutubeSyncEnabled && props.audioSource !== "local" ? 'translate-x-5' : 'translate-x-0 bg-outline'}`}></span>
+                    <span className={`inline-block h-6 w-6 transform rounded-full bg-white transition-transform duration-200 ease-in-out shadow-sm ${isYoutubeSyncEnabled && draft.audioSource !== "local" ? 'translate-x-5' : 'translate-x-0 bg-outline'}`}></span>
                   </button>
                 </div>
               )}
@@ -486,21 +647,36 @@ export function SettingsModal(props: SettingsModalProps) {
               </button>
             </div>
           </div>
+            </>
+          )}
 
           <div className="pt-2 flex flex-col gap-2">
-            <button onClick={triggerClose} className="w-full py-3.5 px-4 bg-[#2563eb] hover:bg-blue-700 active:scale-[0.98] rounded-xl flex items-center justify-center gap-2 shadow-[0_4px_20px_rgba(37,99,235,0.4)] transition-all cursor-pointer border border-blue-500" type="button">
+            <button onClick={() => setShowApplyConfirm(true)} disabled={!isDirty} className="w-full py-3.5 px-4 bg-[#2563eb] hover:bg-blue-700 disabled:opacity-40 active:scale-[0.98] rounded-xl flex items-center justify-center gap-2 shadow-[0_4px_20px_rgba(37,99,235,0.4)] transition-all cursor-pointer border border-blue-500" type="button">
               <span className="material-symbols-outlined text-[20px] text-white">check_circle</span>
-              <span className="text-[15px] text-white font-extrabold tracking-tight">Apply to Rehearsal Sheet</span>
+              <span className="text-[15px] text-white font-extrabold tracking-tight">Apply Settings</span>
             </button>
-            <p className="text-center font-label-sm text-[10px] text-on-surface-variant">Presets save automatically to your current worship roster profile.</p>
+            <p className="text-center font-label-sm text-[10px] text-on-surface-variant">Changes are saved to your account after you apply them.</p>
           </div>
 
         </div>
       </div>
 
+      {showApplyConfirm && (
+        <div className="fixed inset-0 z-[220000] flex items-center justify-center bg-black/70 p-4">
+          <div role="dialog" aria-modal="true" aria-labelledby="apply-settings-title" className="w-full max-w-xs rounded-2xl border border-outline-variant/30 bg-surface-container p-5 shadow-2xl">
+            <h3 id="apply-settings-title" className="text-base font-black text-on-surface">Apply These Changes?</h3>
+            <p className="mt-2 text-xs leading-relaxed text-on-surface-variant">Your previous settings remain active until you confirm.</p>
+            <div className="mt-5 grid grid-cols-2 gap-2">
+              <button type="button" onClick={closeWithoutApplying} className="rounded-xl border border-outline-variant/30 px-4 py-2.5 text-xs font-black text-on-surface">No</button>
+              <button type="button" onClick={applyChanges} className="rounded-xl bg-primary px-4 py-2.5 text-xs font-black text-on-primary">Yes</button>
+            </div>
+          </div>
+        </div>
+      )}
+
       <VolumeMixerModal
         isOpen={isMixerOpen} 
-        audioSource={props.audioSource}
+        audioSource={draft.audioSource}
         multitrack={props.multitrack}
         songId={props.songId}
         songTitle={props.songTitle}
@@ -524,10 +700,8 @@ export function SettingsModal(props: SettingsModalProps) {
         setMixerMutes={setMixerMutes}
         mixerSolos={mixerSolos}
         setMixerSolos={setMixerSolos}
-        onToggleMixerMute={onToggleMixerMute}
-        onToggleMixerSolo={onToggleMixerSolo}
-        isClickGuideHardPannedRight={props.isClickGuideHardPannedRight}
-        setIsClickGuideHardPannedRight={props.setIsClickGuideHardPannedRight}
+        isClickGuideHardPannedRight={draft.isClickGuideHardPannedRight}
+        setIsClickGuideHardPannedRight={(value) => updateDraft("isClickGuideHardPannedRight", value)}
         onNoStemsFallbackToYoutube={props.onNoStemsFallbackToYoutube}
         metronomeSoundType={metronomeSoundType}
         setMetronomeSoundType={setMetronomeSoundType}
@@ -535,7 +709,7 @@ export function SettingsModal(props: SettingsModalProps) {
       {isMidiSetupOpen && props.midiSetup && (
         <MidiSetupModal
           {...props.midiSetup}
-          audioSource={props.audioSource}
+          audioSource={draft.audioSource}
           onApplySmcStemPreset={props.onApplySmcStemPreset}
           onClose={() => {
             props.midiSetup.setSetupOpen(false);

@@ -20,7 +20,6 @@ import { useYouTubeSync } from "../../setlists/[id]/live/hooks/useYouTubeSync";
 import { useHardwareClock } from "../../setlists/[id]/live/hooks/useHardwareClock";
 import { useKeyboardMidiControls, type ControlActionId, type ControlActions, type MixerLedActionId } from "../../setlists/[id]/live/hooks/useKeyboardMidiControls";
 import { STEM_MIDI_ACTION_GROUPS } from "../../setlists/[id]/live/hooks/midiProfiles";
-import { useLocalClickOffset } from "../../setlists/[id]/live/hooks/useLocalClickOffset";
 import { useControlFeedback } from "../../setlists/[id]/live/hooks/useControlFeedback";
 import { getMetronomePulse, getMetronomeStep } from "../../../lib/metronome";
 
@@ -131,8 +130,11 @@ export default function SoloPracticeRoomPage() {
     mixerMutes, setMixerMutes, mixerSolos, setMixerSolos,
     toggleMixerMute, toggleMixerSolo,
     isYoutubeSyncEnabled, setIsYoutubeSyncEnabled,
-    isClickGuideHardPannedRight, setIsClickGuideHardPannedRight
-  } = useLocalPreferences();
+    isClickGuideHardPannedRight, setIsClickGuideHardPannedRight,
+    metronomeSoundType, setMetronomeSoundType, metronomeSoundTypeRef,
+    audioLatencyOffsetMs, setAudioLatencyOffsetMs,
+    localClickOffset,
+  } = useLocalPreferences(realUserId, isOnline);
 
   const activeMixerBusChannels = audioSource === "local"
     ? (["click", "guide"] as const)
@@ -164,17 +166,11 @@ export default function SoloPracticeRoomPage() {
   const localPresenceUser = { id: "solo_local", isMD: true, name: "You" };
   const localPresenceUserRef = useRef<any>(localPresenceUser);
 
-  const [audioLatencyOffsetMs, setAudioLatencyOffsetMs] = useState<number>(0);
-  const localClickOffset = useLocalClickOffset();
   const controlFeedback = useControlFeedback();
   const [midiZoomSteps, setMidiZoomSteps] = useState(0);
   const displayKeyRef = useRef(activeDisplayKey);
   useEffect(() => { displayKeyRef.current = activeDisplayKey; }, [activeDisplayKey]);
   const localClickOffsetMsRef = localClickOffset.offsetMsRef;
-  const [metronomeSoundType, setMetronomeSoundType] = useState<"blip" | "bell" | "block" | "glass">("blip");
-  const metronomeSoundTypeRef = useRef(metronomeSoundType);
-  useEffect(() => { metronomeSoundTypeRef.current = metronomeSoundType; }, [metronomeSoundType]);
-
   // ✅ SURGICAL FIX: Force window scroll to top on mount to reset the Global Bottom Nav state!
   useEffect(() => {
     if (typeof window !== "undefined") {
@@ -250,6 +246,7 @@ export default function SoloPracticeRoomPage() {
   const pauseOffsetMsRef = useRef<number>(0);
   const animationFrameRef = useRef<number | null>(null);
   const audioContextStartTimeRef = useRef<number | null>(null);
+  const mediaSyncOffsetMsRef = useRef(0);
   const audioContextResumePromiseRef = useRef<Promise<void> | null>(null);
   const astTreeRef = useRef<CompiledSectionToken[]>([]);
   const mdSectionStartTimeRef = useRef<number | null>(null);
@@ -520,17 +517,13 @@ export default function SoloPracticeRoomPage() {
     playingSectionsRef.current = sectionsRef.current;
     const sectionIndex = currentSectionIndexRef.current;
     const songForStart = activeSongRef.current;
-    const preRollStartBeat =
-      songForStart && sectionIndex === 0 && (songForStart.youtube_sync_offset_ms || 0) > 0
-        ? getYoutubeStartBeat(songForStart.tempo || 75, songForStart.youtube_sync_offset_ms || 0)
-        : null;
-    const exactBeat = explicitScrubBeat !== null ? explicitScrubBeat : preRollStartBeat;
+    const exactBeat = explicitScrubBeat;
     const sectionStartBeat = beatMapRef.current.sectionStartBeats[sectionIndex] || 0;
     const beatDurationMs = 60000 / (songForStart?.tempo || 75);
     setExplicitScrubBeat(null);
 
     if (activeYtSource) {
-      const offsetMs = songForStart?.youtube_sync_offset_ms || 0;
+      const offsetMs = sectionIndex === 0 ? 0 : songForStart?.youtube_sync_offset_ms || 0;
       const expectedYoutubeTime = exactBeat !== null
         ? getYoutubeTimeForTimeline(exactBeat, 0, songForStart?.tempo || 75, offsetMs)
         : sectionIndex === 0
@@ -730,7 +723,9 @@ export default function SoloPracticeRoomPage() {
       const actualYoutubeTime = currentTimeSeconds;
       const audioTime = audioContext.currentTime;
       const globalTime = getGlobalTime();
-      const offsetMs = song.youtube_sync_offset_ms || 0;
+      const offsetMs = pendingStart.sectionIndex === 0 && pendingStart.exactBeat == null
+        ? 0
+        : song.youtube_sync_offset_ms || 0;
       const beatDurationMs = 60000 / (song.tempo || 75);
       const sectionStartBeat = beatMapRef.current.sectionStartBeats[pendingStart.sectionIndex] || 0;
 
@@ -796,7 +791,7 @@ export default function SoloPracticeRoomPage() {
     const theoreticalYoutubeTimeMs =
       sectionStartBeat * beatDurationMs +
       elapsedTimelineMs +
-      (song.youtube_sync_offset_ms || 0);
+      (mode === "start" && sectionIndex === 0 ? 0 : song.youtube_sync_offset_ms || 0);
     const expectedYoutubeTime = Math.max(0, theoreticalYoutubeTimeMs / 1000);
 
     try {
@@ -846,7 +841,8 @@ export default function SoloPracticeRoomPage() {
     backdropProgressRef, accentProgressBarRef, simplifiedProgressBarRef, hasPlayedCueRef,
     queuedSectionIndexRef, queuedTrackIndexRef, isYtBufferingRef,
     isDoubleMetronomeEnabledRef, onMidiBeat: setMidiBeatLight, lastAudioBeatRef, lastVisualBeatRef, lastBeatRef, lastVisualMeasureLengthRef, setCurrentMeasureLength,
-    pendingQuantizedJumpRef, getGlobalTime, 
+    pendingQuantizedJumpRef, getGlobalTime,
+    getMediaSyncOffsetMs: () => mediaSyncOffsetMsRef.current,
     playGuideCue, triggerCalloutSound: playScheduledGuideCue, cancelFutureAudio, getAudioContext, audioContextStartTimeRef,
 
     // 👇 ADD THIS EXACT BLOCK 👇
@@ -886,6 +882,10 @@ export default function SoloPracticeRoomPage() {
     exactStartBeat?: number | null,
     audioAnchor?: { audioTime: number; absoluteBeat: number }
   ) {
+    mediaSyncOffsetMsRef.current =
+      (isInitialStart || youtubeSyncMode === "start") && targetSectionIdx === 0
+        ? 0
+        : activeSongRef.current?.youtube_sync_offset_ms || 0;
     playingTrackIndexRef.current = 0;
     setPlayingTrackIndex(0);
     playingSongRef.current = activeSongRef.current;
@@ -914,7 +914,9 @@ export default function SoloPracticeRoomPage() {
           const now = getGlobalTime();
           const startAt = Math.max(audioCtx.currentTime + 0.025, audioCtx.currentTime + ((jumpTime - now) / 1000));
           const sectionStartBeat = beatMapRef.current.sectionStartBeats[targetSectionIdx] || 0;
-          const localOffsetMs = Math.max(0, song.youtube_sync_offset_ms || 0);
+          const localOffsetMs = isInitialStart && targetSectionIdx === 0
+            ? 0
+            : Math.max(0, song.youtube_sync_offset_ms || 0);
           const elapsedMs = isInitialStart
             ? (exactStartBeat !== undefined && exactStartBeat !== null
                 ? (exactStartBeat - sectionStartBeat) * beatSpeedSecs * 1000
@@ -985,7 +987,6 @@ export default function SoloPracticeRoomPage() {
     queuedSectionIndexRef.current = null;
     if (audioSourceRef.current === "local" && localStemsAvailable) multitrack.getEngine().stop();
     localClockRef.current = null;
-    localClickOffset.reset();
     isPlayingRef.current = false; setIsPlayingFlow(false); hasPlayedCueRef.current = false;
     pendingYoutubeStartRef.current = null;
     if (youtubeStartTimeoutRef.current) {

@@ -3,12 +3,13 @@ import { normalizeSectionNameToAudioFile } from "../utils/setlist-helpers";
 // Bypasses React state completely for zero-latency hardware access
 let globalAudioContext: AudioContext | null = null;
 const audioBufferCache: Record<string, AudioBuffer> = {};
+const audioDecodePromises = new Map<string, Promise<void>>();
 let isHardPanRightEnabled = false;
 let guideCueVolume = 0.8;
 const activePanners = new Set<StereoPannerNode>();
 
 // ✅ SURGICAL FIX: Track scheduled nodes so we can kill ghost beats & in-flight callouts on jumps
-let scheduledNodes: { source: AudioBufferSourceNode; time: number; endTime: number }[] = [];
+let scheduledNodes: { source: AudioScheduledSourceNode; time: number; endTime: number }[] = [];
 
 export const setAudioPanRight = (enabled: boolean) => {
   isHardPanRightEnabled = enabled;
@@ -32,17 +33,26 @@ export const initAudioContext = () => {
 
 export const fetchAndDecodeAudio = async (url: string, key: string) => {
   if (audioBufferCache[key]) return;
-  initAudioContext();
-  try {
-    const response = await fetch(url);
-    const arrayBuffer = await response.arrayBuffer();
-    if (globalAudioContext) {
-      const audioBuffer = await globalAudioContext.decodeAudioData(arrayBuffer);
-      audioBufferCache[key] = audioBuffer;
+  const inFlight = audioDecodePromises.get(key);
+  if (inFlight) return inFlight;
+  const task = (async () => {
+    initAudioContext();
+    try {
+      const response = await fetch(url);
+      if (!response.ok) throw new Error(`Audio request failed with status ${response.status}.`);
+      const arrayBuffer = await response.arrayBuffer();
+      if (globalAudioContext) {
+        const audioBuffer = await globalAudioContext.decodeAudioData(arrayBuffer);
+        audioBufferCache[key] = audioBuffer;
+      }
+    } catch (err) {
+      console.warn(`Failed to decode audio: ${url}`, err);
     }
-  } catch (err) {
-    console.warn(`Failed to decode audio: ${url}`);
-  }
+  })().finally(() => {
+    audioDecodePromises.delete(key);
+  });
+  audioDecodePromises.set(key, task);
+  return task;
 };
 
 export const playZeroLatencyAudio = (key: string, volume: number = 1.0, time: number = 0) => {
@@ -96,6 +106,35 @@ export const playScheduledGuideCue = (fileKey: string, time: number = 0) => {
   playZeroLatencyAudio(fileKey, guideCueVolume, time);
 };
 
+export const playFallbackMetronomeClick = (pulse: 1 | 2, volume: number, time = 0) => {
+  const ctx = getAudioContext();
+  if (!ctx || ctx.state !== "running") return null;
+
+  const startTime = Math.max(ctx.currentTime, time || ctx.currentTime);
+  const duration = pulse === 1 ? 0.028 : 0.022;
+  const oscillator = ctx.createOscillator();
+  const gain = ctx.createGain();
+  const output = ctx.createStereoPanner();
+  oscillator.type = "sine";
+  oscillator.frequency.setValueAtTime(pulse === 1 ? 1760 : 1180, startTime);
+  gain.gain.setValueAtTime(0.0001, startTime);
+  gain.gain.exponentialRampToValueAtTime(Math.max(0.0001, volume), startTime + 0.001);
+  gain.gain.exponentialRampToValueAtTime(0.0001, startTime + duration);
+  output.pan.value = isHardPanRightEnabled ? 1 : 0;
+  activePanners.add(output);
+  oscillator.connect(gain);
+  gain.connect(output);
+  output.connect(ctx.destination);
+  oscillator.onended = () => {
+    activePanners.delete(output);
+    output.disconnect();
+  };
+  oscillator.start(startTime);
+  oscillator.stop(startTime + duration + 0.002);
+  scheduledNodes.push({ source: oscillator, time: startTime, endTime: startTime + duration + 0.002 });
+  return oscillator;
+};
+
 export const getAudioContext = () => globalAudioContext;
 
 // ✅ SURGICAL FIX: Function to sweep and kill any clicks scheduled in the future
@@ -119,6 +158,7 @@ export function useWebAudioEngine() {
     playZeroLatencyAudio, 
     playGuideCue,
     playScheduledGuideCue,
+    playFallbackMetronomeClick,
     getAudioContext,
     setAudioPanRight,
     setGuideCueVolume,

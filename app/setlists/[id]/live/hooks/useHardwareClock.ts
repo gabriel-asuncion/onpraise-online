@@ -61,9 +61,11 @@ export interface HardwareClockConfig {
     nextTrackIndex: number,
     targetSectionIndex: number,
     songEndGlobalTime: number,
+    songStartGlobalTime: number,
   ) => void;
   getGlobalTime: () => number;
   getYoutubeTime?: () => number | null;
+  getMediaSyncOffsetMs?: () => number;
   seekYoutubeTo?: (seconds: number) => void;
   executeJumpNow: (
     trackIdx: number,
@@ -146,8 +148,6 @@ export function useHardwareClock(config: HardwareClockConfig) {
     let announcedCueKey = "";
     let lastHeartbeatTime = 0;
     let lastYoutubeResyncTime = 0;
-    let lastObservedYtTime = -1;
-    let ytCalibrationSamples = 0;
     const clockExecutionTick = () => {
       if (!isActive) return;
       const c = configRef.current;
@@ -155,10 +155,10 @@ export function useHardwareClock(config: HardwareClockConfig) {
       if (!c.isPlayingRef.current || !c.activeSongRef.current || c.sectionsRef.current.length === 0) return;
 
       if (c.pendingSongCrossfadeRef?.current) {
-        const { nextTrackIndex, targetSectionIndex, songEndTime } = c.pendingSongCrossfadeRef.current;
+        const { nextTrackIndex, targetSectionIndex, songEndTime, fadeStartTime } = c.pendingSongCrossfadeRef.current;
         if (c.getGlobalTime() >= songEndTime - 30) {
           c.pendingSongCrossfadeRef.current = null;
-          c.onCompleteSongCrossfade?.(nextTrackIndex, targetSectionIndex, songEndTime);
+          c.onCompleteSongCrossfade?.(nextTrackIndex, targetSectionIndex, songEndTime, fadeStartTime);
           return;
         }
       }
@@ -249,14 +249,14 @@ export function useHardwareClock(config: HardwareClockConfig) {
 
       if (c.isYtBackingTrackStartRef.current && !c.isYtBufferingRef?.current) {
         const ytTimeSecs = c.getYoutubeTime?.() ?? null;
-        if (ytTimeSecs !== null && c.seekYoutubeTo && globalNow - lastYoutubeResyncTime >= 2000) {
+        if (ytTimeSecs !== null && c.seekYoutubeTo && globalNow - lastYoutubeResyncTime >= 750) {
           const expectedYoutubeTime = getYoutubeTimeForTimeline(
             sectionStartBeat,
             elapsedMs,
             song.tempo,
-            song.youtube_sync_offset_ms || 0
+            c.getMediaSyncOffsetMs?.() ?? song.youtube_sync_offset_ms ?? 0
           );
-          if (Math.abs(ytTimeSecs - expectedYoutubeTime) > 0.75) {
+          if (Math.abs(ytTimeSecs - expectedYoutubeTime) > 0.15) {
             c.seekYoutubeTo(Math.max(0, expectedYoutubeTime));
             lastYoutubeResyncTime = globalNow;
           }
@@ -284,20 +284,26 @@ export function useHardwareClock(config: HardwareClockConfig) {
       const canControlTransitions = isCurrentlyMD || !c.localPresenceUserRef.current;
 
       if (
-        canControlTransitions &&
+        (canControlTransitions || (
+          !hasQueuedCrossTrackJump &&
+          c.queuedSectionIndexRef.current === null &&
+          c.queuedTrackIndexRef.current === null
+        )) &&
         !c.pendingQuantizedJumpRef.current &&
         !c.pendingSongCrossfadeRef?.current &&
         c.onTriggerSongCrossfade
       ) {
         if (hasQueuedCrossTrackJump) {
-          // Double-click queued next-song section: wait until the final beats of the current section
-          const queuedTrackIdx = c.queuedTrackIndexRef.current as number;
-          const queuedSecIdx = c.queuedSectionIndexRef.current as number;
-          if (msRemaining > 90 && msRemaining <= maxFadeWindowMs + 85) {
-            const transitionTime = c.mdSectionStartTimeRef.current + totalDurationMs;
-            const actualMsRemaining = Math.max(120, transitionTime - globalNow);
-            const fadeDurationSecs = Math.max(0.12, actualMsRemaining / 1000);
-            c.onTriggerSongCrossfade(queuedTrackIdx, queuedSecIdx, globalNow, transitionTime, fadeDurationSecs);
+          const transitionTime = c.mdSectionStartTimeRef.current + totalDurationMs;
+          const actualMsRemaining = Math.max(120, transitionTime - globalNow);
+          if (actualMsRemaining <= maxFadeWindowMs + 85) {
+            c.onTriggerSongCrossfade(
+              c.queuedTrackIndexRef.current as number,
+              c.queuedSectionIndexRef.current as number,
+              globalNow,
+              transitionTime,
+              Math.max(0.15, actualMsRemaining / 1000),
+            );
           }
         } else if (c.queuedSectionIndexRef.current === null && c.queuedTrackIndexRef.current === null) {
           // Automatic end-of-song transition into section 0 of the next song
@@ -364,52 +370,8 @@ export function useHardwareClock(config: HardwareClockConfig) {
       const audioCtx = c.getAudioContext ? c.getAudioContext() : null;
       const clickSpeed = c.metronomeSpeedRef?.current ?? (c.isDoubleMetronomeEnabledRef.current ? "double" : "default");
 
-      if (
-        c.isYtBackingTrackStartRef.current &&
-        !c.isYtBufferingRef?.current &&
-        c.audioContextStartTimeRef &&
-        c.audioContextStartTimeRef.current !== null &&
-        audioCtx &&
-        audioCtx.state === "running"
-      ) {
-        const ytTimeSecs = c.getYoutubeTime?.() ?? null;
-        const offsetSecs = (song.youtube_sync_offset_ms || 0) / 1000;
-        const targetAudioStartIfZero = audioCtx.currentTime + offsetSecs;
-        const isStillAtZero = ytTimeSecs === 0 && lastObservedYtTime <= 0 && (targetAudioStartIfZero - c.audioContextStartTimeRef.current) > 0.025;
-        if (ytTimeSecs !== null && (isStillAtZero || (ytTimeSecs > 0 && Math.abs(ytTimeSecs - lastObservedYtTime) > 0.0005))) {
-          if (ytTimeSecs > 0) {
-            lastObservedYtTime = ytTimeSecs;
-            ytCalibrationSamples++;
-          }
-          const targetAudioStart =
-            audioCtx.currentTime - (ytTimeSecs - offsetSecs);
-          const driftSecs = targetAudioStart - c.audioContextStartTimeRef.current;
-          const isInitialDecoderLock = (isStillAtZero || ytCalibrationSamples <= 6) && Math.abs(driftSecs) > 0.015;
-
-          if (isInitialDecoderLock || Math.abs(driftSecs) > 0.12) {
-            c.audioContextStartTimeRef.current = targetAudioStart;
-            const beatSpeedSecs = beatSpeedMsCurrent / 1000;
-            const beatUnitQuarter = meter.unitQuarterBeats * getMetronomeStep(clickSpeed);
-            const actualAbsoluteBeat = (ytTimeSecs - offsetSecs) / beatSpeedSecs;
-            const sectionElapsedMs = (actualAbsoluteBeat - sectionStartBeat) * beatSpeedMsCurrent;
-            c.mdSectionStartTimeRef.current = globalNow - sectionElapsedMs;
-            elapsedMs = sectionElapsedMs;
-            if (!isInitialDecoderLock || Math.abs(driftSecs) > 0.020) {
-              c.cancelFutureAudio?.();
-              c.lastAudioBeatRef.current =
-                Math.max(0, Math.ceil((actualAbsoluteBeat - 0.0001) / beatUnitQuarter)) * beatUnitQuarter;
-            }
-          } else {
-            const stepSecs = driftSecs * 0.15;
-            c.audioContextStartTimeRef.current += stepSecs;
-            c.mdSectionStartTimeRef.current += stepSecs * 1000;
-            elapsedMs = globalNow - c.mdSectionStartTimeRef.current;
-          }
-        }
-      }
-
       if (c.audioContextStartTimeRef && c.audioContextStartTimeRef.current !== null && audioCtx && audioCtx.state === "running") {
-        const lookaheadSecs = 0.100;
+        const lookaheadSecs = 0.200;
         const beatSpeedSecs = beatSpeedMsCurrent / 1000;
         const beatUnitQuarter = meter.unitQuarterBeats * getMetronomeStep(clickSpeed);
         const currentAudioTime = audioCtx.currentTime;
@@ -435,7 +397,19 @@ export function useHardwareClock(config: HardwareClockConfig) {
           }
         }
 
-        const audioOffsetSecs = ((c.localClickOffsetMsRef?.current ?? 0) - c.audioLatencyOffsetMs) / 1000;
+        const latencyContext = audioCtx as AudioContext & {
+          outputLatency?: number;
+          baseLatency?: number;
+        };
+        const outputLatencySecs = Math.max(
+          0,
+          Number(latencyContext.outputLatency) ||
+          Number(latencyContext.baseLatency) ||
+          0
+        );
+        const audioOffsetSecs =
+          ((c.localClickOffsetMsRef?.current ?? 0) - c.audioLatencyOffsetMs) / 1000 -
+          outputLatencySecs;
 
         c.lastAudioBeatRef.current = (previousClickStep !== null && previousClickStep !== beatUnitQuarter
           ? Math.ceil((c.lastAudioBeatRef.current - 0.000001) / beatUnitQuarter)
@@ -619,7 +593,7 @@ export function useHardwareClock(config: HardwareClockConfig) {
           self.onmessage = function(e) {
             if (e.data === 'start') {
               postMessage('tick');
-              timerID = setInterval(() => postMessage('tick'), 25);
+              timerID = setInterval(() => postMessage('tick'), 20);
             } else if (e.data === 'stop') {
               clearInterval(timerID);
               timerID = null;
@@ -647,7 +621,7 @@ export function useHardwareClock(config: HardwareClockConfig) {
         workerUrlRef.current = null;
       }
       console.warn("Web Worker blocked. Falling back to main-thread interval.");
-      if (!fallbackTimerRef.current) fallbackTimerRef.current = setInterval(clockExecutionTick, 25);
+      if (!fallbackTimerRef.current) fallbackTimerRef.current = setInterval(clockExecutionTick, 20);
     }
 
     return killEngine;

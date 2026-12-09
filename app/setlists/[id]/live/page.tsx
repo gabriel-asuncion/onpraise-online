@@ -37,9 +37,9 @@ import { groupStemSlots, type StemSlot } from "../../../../lib/stem-slots";
 import { STEM_MIDI_ACTION_GROUPS } from "./hooks/midiProfiles";
 import { useHardwareClock } from "./hooks/useHardwareClock";
 import { useKeyboardMidiControls, type ControlActionId, type MixerLedActionId } from "./hooks/useKeyboardMidiControls";
-import { useLocalClickOffset } from "./hooks/useLocalClickOffset";
 import { useControlFeedback } from "./hooks/useControlFeedback";
 import { getMetronomeStep, isClickVolumeMuted, METRONOME_PATTERNS, METRONOME_SPEEDS, type MetronomePattern, type MetronomeSpeed } from "../../../../lib/metronome";
+import { shouldHardAlignClock } from "../../../../lib/timesync";
 
 import { LiveHeader } from "./components/LiveHeader";
 import { EqualizerStatus } from "./components/EqualizerStatus";
@@ -158,15 +158,11 @@ export default function SetlistPerformanceRoomPage() {
   const params = useParams();
   const setlistId = params?.id as string;
   const { isOnline, openNoConnectionModal } = useOnlineStatus();
-  const [retainedLocalMode, setRetainedLocalMode] = useState(false);
-  const localMode = !isOnline || retainedLocalMode;
-  useEffect(() => {
-    if (!isOnline) setRetainedLocalMode(true);
-  }, [isOnline]);
+  const localMode = !isOnline;
 
   const { realUserId, simulatedUserId, simulatedRole, activeRole, userTeamId } = useEngine(); // ✅ Added activeRole
   const stemUserId = realUserId || simulatedUserId;
-  const { isSynced, getGlobalTime } = useTimesync();
+  const { isSynced, getGlobalTime, resync: resyncClock } = useTimesync();
   const isSyncedRef = useRef(isSynced);
   isSyncedRef.current = isSynced || localMode;
 
@@ -177,7 +173,7 @@ export default function SetlistPerformanceRoomPage() {
   useWakeLock();
 
   // ✅ SURGICAL FIX: Bring back fetchAndDecodeAudio
-  const { initAudioContext, playZeroLatencyAudio, playGuideCue, playScheduledGuideCue, getAudioContext, fetchAndDecodeAudio, cancelFutureAudio, setAudioPanRight, setGuideCueVolume } = useWebAudioEngine();
+  const { initAudioContext, playZeroLatencyAudio, playFallbackMetronomeClick, playGuideCue, playScheduledGuideCue, getAudioContext, fetchAndDecodeAudio, cancelFutureAudio, setAudioPanRight, setGuideCueVolume } = useWebAudioEngine();
   const getLocalAudioContext = useCallback(() => {
     if (!getAudioContext()) initAudioContext();
     return getAudioContext();
@@ -226,8 +222,11 @@ export default function SetlistPerformanceRoomPage() {
     mixerMutes, setMixerMutes, mixerSolos, setMixerSolos,
     toggleMixerMute, toggleMixerSolo, setMixerChannelMute,
     isYoutubeSyncEnabled, setIsYoutubeSyncEnabled,
-    isClickGuideHardPannedRight, setIsClickGuideHardPannedRight
-  } = useLocalPreferences();
+    isClickGuideHardPannedRight, setIsClickGuideHardPannedRight,
+    metronomeSoundType, setMetronomeSoundType, metronomeSoundTypeRef,
+    audioLatencyOffsetMs, setAudioLatencyOffsetMs,
+    localClickOffset,
+  } = useLocalPreferences(realUserId, isOnline);
 
   const activeMixerBusChannels = audioSource === "local"
     ? (["click", "guide"] as const)
@@ -249,8 +248,8 @@ export default function SetlistPerformanceRoomPage() {
 
   const {
     loading, loadState, loadingStatus, retryLoad, setlistName, setlistEventName, setlistTeamId, setlistTrackTitles, tracksList, setTracksList, tracksListRef,
-    currentTrackIndex, currentTrackIndexRef,
-    activeSong, activeSongRef,
+    currentTrackIndex, setCurrentTrackIndex, currentTrackIndexRef,
+    activeSong, setActiveSong, activeSongRef,
     sections, setSections, sectionsRef,
     activeDisplayKey, setActiveDisplayKey,
     mountTargetSetlistTrackIndex
@@ -552,16 +551,11 @@ export default function SetlistPerformanceRoomPage() {
       }
     }
   }
-  const [audioLatencyOffsetMs, setAudioLatencyOffsetMs] = useState<number>(0);
-  const localClickOffset = useLocalClickOffset();
   const controlFeedback = useControlFeedback();
   const [midiZoomSteps, setMidiZoomSteps] = useState(0);
   const [keyOverrides, setKeyOverrides] = useState<Record<string, string>>({});
   const keyOverridesRef = useRef<Record<string, string>>({});
   const localClickOffsetMsRef = localClickOffset.offsetMsRef;
-  const [metronomeSoundType, setMetronomeSoundType] = useState<"blip" | "bell" | "block" | "glass">("blip");
-  const metronomeSoundTypeRef = useRef(metronomeSoundType);
-  useEffect(() => { metronomeSoundTypeRef.current = metronomeSoundType; }, [metronomeSoundType]);
   const [currentDriftMs, setCurrentDriftMs] = useState<number | null>(null);
   const [isTestingSync, setIsTestingSync] = useState<boolean>(false);
   const [testVisualBeat, setTestVisualBeat] = useState<number>(1);
@@ -860,6 +854,7 @@ export default function SetlistPerformanceRoomPage() {
   const playbackStateRetryRef = useRef<ReturnType<typeof setInterval> | null>(null);
   // const sectionRefs = useRef<{ [key: string]: HTMLDivElement | null }>({});
   const audioContextStartTimeRef = useRef<number | null>(null);
+  const mediaSyncOffsetMsRef = useRef(0);
   const audioContextResumePromiseRef = useRef<Promise<void> | null>(null);
   const pendingAudioClockCorrectionRef = useRef<{
     correctionMs: number;
@@ -1466,6 +1461,20 @@ export default function SetlistPerformanceRoomPage() {
     const requestedCorrectionMs = driftBeats === null
       ? startTime - localStartTime
       : driftBeats * beatDurationMs * 0.35;
+    if (shouldHardAlignClock(driftBeats === null
+      ? requestedCorrectionMs
+      : driftBeats * beatDurationMs,
+    beatDurationMs)) {
+      playbackSyncRevisionRef.current++;
+      executeJumpNow(
+        trackIndex,
+        sectionIndex,
+        startTime,
+        false,
+        effectiveYtSource ? "snapshot" : undefined
+      );
+      return;
+    }
     if (Math.abs(requestedCorrectionMs) < 20) return;
 
     const maxCorrectionMs = Math.min(100, beatDurationMs * 0.2);
@@ -1779,14 +1788,7 @@ export default function SetlistPerformanceRoomPage() {
     // Apply the exact scrubbed beat memory (or pre-roll 0:00 when starting at Section 0 with a positive offset)
     let startTimestamp = getGlobalTime();
     const songForStart = activeSongRef.current;
-    const effectiveOffsetMs = ytSource
-      ? (songForStart?.youtube_sync_offset_ms || 0)
-      : Math.max(0, songForStart?.youtube_sync_offset_ms || 0);
-    const preRollStartBeat =
-      songForStart && currentSectionIndexRef.current === 0 && effectiveOffsetMs > 0
-        ? getYoutubeStartBeat(songForStart.tempo || 75, effectiveOffsetMs)
-        : null;
-    const effectiveStartBeat = explicitScrubBeat !== null ? explicitScrubBeat : preRollStartBeat;
+    const effectiveStartBeat = explicitScrubBeat;
     setExplicitScrubBeat(null);
     if (effectiveStartBeat !== null && songForStart) {
       const sectionStartBeat = beatMapRef.current.sectionStartBeats[currentSectionIndexRef.current] || 0;
@@ -1795,14 +1797,13 @@ export default function SetlistPerformanceRoomPage() {
     }
 
     if (ytSource) {
-      const offsetMs = songForStart?.youtube_sync_offset_ms || 0;
       const sectionStartBeat = beatMapRef.current.sectionStartBeats[currentSectionIndexRef.current] || 0;
       const startBeat = effectiveStartBeat ?? sectionStartBeat;
       const expectedYoutubeTime = getYoutubeTimeForTimeline(
         startBeat,
         0,
         songForStart?.tempo || 75,
-        offsetMs
+        currentSectionIndexRef.current === 0 ? 0 : (songForStart?.youtube_sync_offset_ms || 0)
       );
       isYtBackingTrackStartRef.current = true;
       pendingYoutubeStartRef.current = {
@@ -1983,7 +1984,10 @@ export default function SetlistPerformanceRoomPage() {
       const globalTime = getGlobalTime();
       const beatDurationMs = 60000 / (song.tempo || 75);
       const sectionStartBeat = beatMapRef.current.sectionStartBeats[pendingStart.sectionIndex] || 0;
-      const absoluteBeat = ((actualYoutubeTime * 1000) - (song.youtube_sync_offset_ms || 0)) / beatDurationMs;
+      const effectiveOffsetMs = pendingStart.sectionIndex === 0 && pendingStart.exactBeat == null
+        ? 0
+        : song.youtube_sync_offset_ms || 0;
+      const absoluteBeat = ((actualYoutubeTime * 1000) - effectiveOffsetMs) / beatDurationMs;
       const sectionElapsedMs = (absoluteBeat - sectionStartBeat) * beatDurationMs;
       const startTimestamp = globalTime - sectionElapsedMs;
       const audioAnchor = { audioTime, absoluteBeat };
@@ -2072,7 +2076,7 @@ export default function SetlistPerformanceRoomPage() {
     isYtPlayerReady,
     ytPlayerRef, isYtPlayerReadyRef,
     isYtBufferingRef,
-    selectYoutubeVideoId,
+    selectYoutubeVideoId, crossfadeToYoutubeVideoId,
   } = useYouTubeSync({
     activeSong,
     setlistSongs: setlistSongsForYoutube,
@@ -2112,7 +2116,8 @@ export default function SetlistPerformanceRoomPage() {
       typeof player.seekTo !== "function"
     ) return;
 
-    const offsetMs = song.youtube_sync_offset_ms || 0;
+    const startsAtSongBeginning = mode === "start" && sectionIndex === 0;
+    const offsetMs = startsAtSongBeginning ? 0 : song.youtube_sync_offset_ms || 0;
     const now = getGlobalTime();
 
     // ✅ NO CLAMPING: Allow negative time so engine knows we are in the Pre-Roll!
@@ -2215,16 +2220,18 @@ export default function SetlistPerformanceRoomPage() {
     );
     const sectionStartBeat = beatMap.sectionStartBeats[safeSecIdx] || 0;
     const beatSpeedSecs = 60 / (targetSong.tempo || 75);
-    const syncOffsetSecs = Math.max(0, (targetSong.youtube_sync_offset_ms || 0) / 1000);
-    const audioStartOffsetSecs = syncOffsetSecs + sectionStartBeat * beatSpeedSecs;
+    const audioStartOffsetSecs =
+      targetSectionIndex === 0 ? 0 : sectionStartBeat * beatSpeedSecs +
+        Math.max(0, (targetSong.youtube_sync_offset_ms || 0) / 1000);
     return { sections: targetSections, beatMap, audioStartOffsetSecs };
   }, []);
 
   const applyCrossfadedSongState = useCallback((
     nextTrackIndex: number,
     targetSectionIndex: number,
-    downbeatGlobalTime: number,
-    downbeatAudioTime: number,
+    songStartedGlobalTime: number,
+    songStartedAudioTime: number,
+    isYoutubeSource = false,
   ) => {
     const nextTrack = tracksListRef.current[nextTrackIndex];
     if (!nextTrack?.songs) return;
@@ -2260,18 +2267,20 @@ export default function SetlistPerformanceRoomPage() {
 
     const beatSpeedSecs = 60 / (mountResult.song.tempo || 75);
     const targetAbsoluteBeat = targetInfo.beatMap.sectionStartBeats[safeSecIdx] || 0;
-    const syncOffsetSecs = Math.max(0, (mountResult.song.youtube_sync_offset_ms || 0) / 1000);
+    const syncOffsetSecs = targetSectionIndex === 0
+      ? 0
+      : Math.max(0, (mountResult.song.youtube_sync_offset_ms || 0) / 1000);
     const meter = getTimelineMeter(mountResult.song.section_timings);
     const beatUnit = meter.unitQuarterBeats * getMetronomeStep(clickSpeedRef.current);
 
-    mdSectionStartTimeRef.current = downbeatGlobalTime;
-    audioContextStartTimeRef.current = downbeatAudioTime - (targetAbsoluteBeat * beatSpeedSecs);
+    mdSectionStartTimeRef.current = songStartedGlobalTime;
+    audioContextStartTimeRef.current = songStartedAudioTime - (targetAbsoluteBeat * beatSpeedSecs);
     localClockRef.current = {
-      audioTime: downbeatAudioTime,
-      globalTime: downbeatGlobalTime,
-      sourceStartAt: downbeatAudioTime,
+      audioTime: songStartedAudioTime,
+      globalTime: songStartedGlobalTime,
+      sourceStartAt: songStartedAudioTime,
       sourceOffset: syncOffsetSecs + targetAbsoluteBeat * beatSpeedSecs,
-      sourceGlobalTime: downbeatGlobalTime,
+      sourceGlobalTime: songStartedGlobalTime,
     };
 
     lastAudioBeatRef.current = Math.max(0, Math.ceil((targetAbsoluteBeat - 0.0001) / beatUnit)) * beatUnit;
@@ -2284,10 +2293,30 @@ export default function SetlistPerformanceRoomPage() {
       action: "START",
       trackIndex: nextTrackIndex,
       sectionIndex: safeSecIdx,
-      mdSectionStartTime: downbeatGlobalTime,
-      isYtSource: false,
+      mdSectionStartTime: songStartedGlobalTime,
+      isYtSource: isYoutubeSource,
     });
   }, [getTargetTrackSectionsAndStartOffsetSecs, mountTargetSetlistTrackIndex, sendSupabaseBroadcast]);
+
+  const previewCrossfadedTrack = useCallback((nextTrackIndex: number, targetSectionIndex: number) => {
+    const targetTrack = tracksListRef.current[nextTrackIndex];
+    if (!targetTrack?.songs) return;
+    const sectionsForTrack =
+      targetTrack.custom_structure?.length
+        ? targetTrack.custom_structure
+        : targetTrack.songs.default_structure || [];
+    preloadedActiveSongIdRef.current = targetTrack.songs.id;
+    setActiveSong(targetTrack.songs);
+    activeSongRef.current = targetTrack.songs;
+    setActiveDisplayKey(targetTrack.custom_key || targetTrack.songs.original_key || "G");
+    setCurrentTrackIndex(nextTrackIndex);
+    currentTrackIndexRef.current = nextTrackIndex;
+    setSections(sectionsForTrack);
+    sectionsRef.current = sectionsForTrack;
+    setCurrentSectionIndex(targetSectionIndex);
+    activeLineIndexRef.current = 0;
+    setActiveLineIndex(0);
+  }, []);
 
   const handleTriggerSongCrossfade = useCallback((
     nextTrackIndex: number,
@@ -2296,11 +2325,30 @@ export default function SetlistPerformanceRoomPage() {
     songEndGlobalTime: number,
     fadeDurationSecs: number,
   ): boolean => {
-    if (audioSourceRef.current !== "local") return false;
     const nextTrack = tracksListRef.current[nextTrackIndex];
     const nextSong = nextTrack?.songs;
     if (!nextSong?.id) return false;
 
+    if (audioSourceRef.current === "youtube" && isYoutubeSyncEnabled) {
+      const started = crossfadeToYoutubeVideoId(
+        extractYoutubeVideoId(nextSong.youtube_url),
+        fadeDurationSecs,
+        0,
+      );
+      if (!started) return false;
+      pendingSongCrossfadeRef.current = {
+        nextTrackIndex,
+        targetSectionIndex,
+        fadeStartTime: fadeStartGlobalTime,
+        songEndTime: songEndGlobalTime,
+      };
+      previewCrossfadedTrack(nextTrackIndex, targetSectionIndex);
+      setQueuedTrackIndex(nextTrackIndex);
+      setQueuedSectionIndex(targetSectionIndex);
+      return true;
+    }
+
+    if (audioSourceRef.current !== "local") return false;
     const nextBundle = preloadedSongStemsRef.current.get(nextSong.id);
     if (!nextBundle || nextBundle.decodedStems.length === 0) return false;
 
@@ -2330,6 +2378,7 @@ export default function SetlistPerformanceRoomPage() {
         fadeStartTime: fadeStartGlobalTime,
         songEndTime: songEndGlobalTime,
       };
+      previewCrossfadedTrack(nextTrackIndex, targetSectionIndex);
       setQueuedTrackIndex(nextTrackIndex);
       setQueuedSectionIndex(targetSectionIndex);
       return true;
@@ -2337,12 +2386,14 @@ export default function SetlistPerformanceRoomPage() {
       console.warn("Could not start stem crossfade; falling back to standard song jump.", err);
       return false;
     }
-  }, [crossfadeToDecoded, getAudioContext, getPlaybackTime, getTargetTrackSectionsAndStartOffsetSecs, multitrack]);
+  }, [crossfadeToDecoded, crossfadeToYoutubeVideoId, getAudioContext, getPlaybackTime,
+    getTargetTrackSectionsAndStartOffsetSecs, isYoutubeSyncEnabled, multitrack, previewCrossfadedTrack]);
 
   const handleCompleteSongCrossfade = useCallback((
     nextTrackIndex: number,
     targetSectionIndex: number,
     songEndGlobalTime: number,
+    songStartGlobalTime: number,
   ) => {
     const nextTrack = tracksListRef.current[nextTrackIndex];
     if (!nextTrack?.songs) {
@@ -2350,14 +2401,38 @@ export default function SetlistPerformanceRoomPage() {
       return;
     }
 
-    jumpReasonRef.current = "Queued";
+    if (audioSourceRef.current === "youtube") {
+      selectYoutubeVideoId(extractYoutubeVideoId(nextTrack.songs.youtube_url));
+      const audioCtx = getAudioContext();
+      const now = getPlaybackTime();
+      const songStartedAudioTime = audioCtx
+        ? audioCtx.currentTime + ((songStartGlobalTime - now) / 1000)
+        : 0;
+      applyCrossfadedSongState(
+        nextTrackIndex,
+        targetSectionIndex,
+        songStartGlobalTime,
+        songStartedAudioTime,
+        true,
+      );
+      return;
+    }
+
+    jumpReasonRef.current = "Auto Play";
     const audioCtx = getAudioContext();
     const now = getPlaybackTime();
-    const downbeatAudioTime = audioCtx
-      ? audioCtx.currentTime + ((songEndGlobalTime - now) / 1000)
+    const songStartedAudioTime = audioCtx
+      ? audioCtx.currentTime + ((songStartGlobalTime - now) / 1000)
       : 0;
-    applyCrossfadedSongState(nextTrackIndex, targetSectionIndex, songEndGlobalTime, downbeatAudioTime);
-  }, [applyCrossfadedSongState, getAudioContext, getPlaybackTime, handleAdvanceToNextSetlistTrack]);
+    applyCrossfadedSongState(
+      nextTrackIndex,
+      targetSectionIndex,
+      songStartGlobalTime,
+      songStartedAudioTime,
+      false,
+    );
+  }, [applyCrossfadedSongState, getAudioContext, getPlaybackTime,
+    handleAdvanceToNextSetlistTrack, selectYoutubeVideoId]);
 
   useHardwareClock({
     isPlayingFlow, playbackSessionId, isPlayingRef, activeSongRef, playingSongRef, sectionsRef, playingSectionsRef,
@@ -2371,7 +2446,27 @@ export default function SetlistPerformanceRoomPage() {
     pendingSongCrossfadeRef,
     onTriggerSongCrossfade: handleTriggerSongCrossfade,
     onCompleteSongCrossfade: handleCompleteSongCrossfade,
+    useFullMediaDuration: true,
+    getRemainingMediaMs: () => {
+      if (audioSourceRef.current === "youtube" && ytPlayerRef.current) {
+        const duration = ytPlayerRef.current.getDuration?.() ?? 0;
+        const current = ytPlayerRef.current.getCurrentTime?.() ?? 0;
+        if (duration > 0) return Math.max(0, (duration - current) * 1000);
+      } else if (audioSourceRef.current === "local") {
+        const engine = multitrack.getEngine();
+        if (engine.durationSeconds > 0) {
+          return Math.max(0, (engine.durationSeconds - engine.currentTimeSeconds) * 1000);
+        }
+      }
+      return null;
+    },
     getGlobalTime: getPlaybackTime,
+    getMediaSyncOffsetMs: () => mediaSyncOffsetMsRef.current,
+    seekYoutubeTo: (seconds: number) => {
+      if (ytPlayerRef.current && typeof ytPlayerRef.current.seekTo === "function") {
+        ytPlayerRef.current.seekTo(seconds, true);
+      }
+    },
     getYoutubeTime: () => {
       if (
         ytPlayerRef.current &&
@@ -2389,7 +2484,10 @@ export default function SetlistPerformanceRoomPage() {
     triggerMetronomeSound: (beatPulse, time) => {
       if (localClickVolumeRef.current <= 0) return;
       const soundKey = `metronome_${metronomeSoundTypeRef.current}_${beatPulse}`;
-      playZeroLatencyAudio(soundKey, localClickVolumeRef.current, time);
+      const scheduled = playZeroLatencyAudio(soundKey, localClickVolumeRef.current, time);
+      if (!scheduled) {
+        playFallbackMetronomeClick(beatPulse === 1 ? 1 : 2, localClickVolumeRef.current, time);
+      }
     },
 
     executeJumpNow, localPresenceUserRef,
@@ -2425,7 +2523,7 @@ export default function SetlistPerformanceRoomPage() {
     };
 
     clearPlaybackStateRetry();
-    requestPlaybackState();
+    void resyncClock().finally(requestPlaybackState);
     playbackStateRetryRef.current = setInterval(requestPlaybackState, 2500);
     return clearPlaybackStateRetry;
   }, [loading, roomChannelGeneration, localPresenceUser?.connectionId, localPresenceUser?.isMD]);
@@ -2556,6 +2654,7 @@ export default function SetlistPerformanceRoomPage() {
           isChannelSubscribedRef.current = true;
           setRoomChannelGeneration(generation => generation + 1);
           lobbyChannel.track(localPresenceUserRef.current);
+          void resyncClock();
           setTimeout(() => {
             if (realtimeChannelRef.current && localPresenceUserRef.current) {
                realtimeChannelRef.current.send({
@@ -2565,6 +2664,11 @@ export default function SetlistPerformanceRoomPage() {
                });
             }
           }, 1200);
+        } else {
+          isChannelSubscribedRef.current = false;
+          if (status === "CHANNEL_ERROR" || status === "TIMED_OUT") {
+            void resyncClock();
+          }
         }
       });
 
@@ -2585,6 +2689,10 @@ export default function SetlistPerformanceRoomPage() {
     exactStartBeat?: number | null,
     audioAnchor?: { audioTime: number; absoluteBeat: number }
   ) {
+    mediaSyncOffsetMsRef.current =
+      (isInitialStart || youtubeSyncMode === "start") && targetSectionIdx === 0
+        ? 0
+        : activeSongRef.current?.youtube_sync_offset_ms || 0;
     if (isInitialStart) setPlaybackSessionId((sessionId) => sessionId + 1);
     pendingSongCrossfadeRef.current = null;
     if (cancelFutureAudio) cancelFutureAudio();
@@ -2645,7 +2753,9 @@ export default function SetlistPerformanceRoomPage() {
           const now = getPlaybackTime();
           const startAt = Math.max(audioCtx.currentTime + 0.025, audioCtx.currentTime + ((jumpTime - now) / 1000));
           const sectionStartBeat = beatMapRef.current.sectionStartBeats[targetSectionIdx] || 0;
-          const localOffsetMs = Math.max(0, song.youtube_sync_offset_ms || 0);
+          const localOffsetMs = isInitialStart && targetSectionIdx === 0
+            ? 0
+            : Math.max(0, song.youtube_sync_offset_ms || 0);
           const elapsedMs = isInitialStart
             ? (exactStartBeat !== undefined && exactStartBeat !== null
                 ? (exactStartBeat - sectionStartBeat) * beatSpeedSecs * 1000
@@ -2727,7 +2837,6 @@ export default function SetlistPerformanceRoomPage() {
 
   function executeLocalResetSequence(preservePosition = false) {
     pendingSongCrossfadeRef.current = null;
-    localClickOffset.reset();
     playbackCommandRevisionRef.current++;
     if (autoAdvanceTimeoutRef.current) {
       clearTimeout(autoAdvanceTimeoutRef.current);
@@ -3650,7 +3759,7 @@ export default function SetlistPerformanceRoomPage() {
     <div className="absolute inset-0 flex flex-col bg-[#f8f9fa] overflow-hidden select-none">
       {(localMode || !isOnline) && (
         <div className="relative z-50 flex items-center justify-center gap-2 bg-zinc-900 p-2 text-white">
-          {localMode && <span role="status" className="text-xs font-bold">Local playback · Live sync unavailable{isOnline ? " — reload to reconnect" : ""}</span>}
+          {localMode && <span role="status" className="text-xs font-bold">Local playback · Live sync unavailable</span>}
           {!isOnline && <button type="button" onClick={() => openNoConnectionModal("YouTube")} className="rounded-lg bg-zinc-700 px-3 py-2 text-xs font-bold">YouTube unavailable</button>}
         </div>
       )}

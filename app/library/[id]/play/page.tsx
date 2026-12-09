@@ -221,7 +221,7 @@ export default function SoloPlaylistPlayerPage() {
     setIsYoutubeSyncEnabled,
     isClickGuideHardPannedRight,
     setIsClickGuideHardPannedRight,
-  } = useLocalPreferences();
+  } = useLocalPreferences(realUserId, isOnline);
 
   const activeMixerBusChannels =
     audioSource === "local"
@@ -546,6 +546,7 @@ export default function SoloPlaylistPlayerPage() {
   const isAutoScrollingRef = useRef(false);
   const isYtBackingTrackStartRef = useRef(false);
   const audioContextStartTimeRef = useRef<number | null>(null);
+  const mediaSyncOffsetMsRef = useRef(0);
   const pendingAudioClockCorrectionRef = useRef<{
     correctionMs: number;
     applyAtAudioTime: number | null;
@@ -852,6 +853,7 @@ export default function SoloPlaylistPlayerPage() {
   useEffect(() => {
     astTreeRef.current = memoizedSongAstTree;
     if (!activeSong) return;
+    if (pendingSongCrossfadeRef.current) return;
     beatMapRef.current = compileTimelineBeatMap(
       sections,
       activeSong.section_timings,
@@ -864,14 +866,19 @@ export default function SoloPlaylistPlayerPage() {
     if (!activeSong) return [];
     const tempo = activeSong.tempo || 75;
     const secPerBeat = 60 / tempo;
-    const offsetSec = (activeSong.youtube_sync_offset_ms || 0) / 1000;
+    const chapterBeatMap = compileTimelineBeatMap(
+      sections,
+      activeSong.section_timings,
+      sections.map(() => 0),
+      activeSong.default_structure,
+    );
+    const sectionStarts = chapterBeatMap.sectionStartBeats;
     return sections.map((sec, idx) => {
-      const startBeat = beatMapRef.current.sectionStartBeats[idx] ?? 0;
+      const startBeat = sectionStarts[idx] ?? 0;
       const endBeat =
-        beatMapRef.current.sectionStartBeats[idx + 1] ??
-        beatMapRef.current.totalBeats;
-      const start = Math.max(0, offsetSec + startBeat * secPerBeat);
-      const end = Math.max(start, offsetSec + endBeat * secPerBeat);
+        sectionStarts[idx + 1] ?? chapterBeatMap.totalBeats;
+      const start = Math.max(0, startBeat * secPerBeat);
+      const end = Math.max(start, endBeat * secPerBeat);
       return {
         label: sec.section_name,
         start,
@@ -918,6 +925,10 @@ export default function SoloPlaylistPlayerPage() {
       exactBeat?: number,
       audioAnchor?: { audioTime: number; absoluteBeat: number },
     ) => {
+      mediaSyncOffsetMsRef.current =
+        (isInitialStart || youtubeMode === "start") && sectionIndex === 0
+          ? 0
+          : activeSongRef.current?.youtube_sync_offset_ms || 0;
       let targetSections = sectionsRef.current;
       let targetSong = activeSongRef.current;
       if (trackIndex !== currentTrackIndexRef.current) {
@@ -1033,12 +1044,7 @@ export default function SoloPlaylistPlayerPage() {
     const song = activeSongRef.current;
     if (!song) return;
 
-    const offsetMs = song.youtube_sync_offset_ms || 0;
-    const preRollBeat =
-      currentSectionIndexRef.current === 0 && offsetMs !== 0
-        ? getYoutubeStartBeat(song.tempo || 75, offsetMs)
-        : null;
-    const startBeat = explicitScrubBeat ?? preRollBeat;
+    const startBeat = explicitScrubBeat;
     setExplicitScrubBeat(null);
 
     const sectionStartBeat =
@@ -1230,10 +1236,9 @@ export default function SoloPlaylistPlayerPage() {
         );
         const sectionStartBeat = beatMap.sectionStartBeats[safeSecIdx] || 0;
         const beatSpeedSecs = 60 / (nextSong.tempo || 75);
-        const syncOffsetSecs = Math.max(
-          0,
-          (nextSong.youtube_sync_offset_ms || 0) / 1000,
-        );
+        const syncOffsetSecs = targetSectionIndex === 0
+          ? 0
+          : Math.max(0, (nextSong.youtube_sync_offset_ms || 0) / 1000);
         const audioStartOffsetSecs =
           syncOffsetSecs + sectionStartBeat * beatSpeedSecs;
 
@@ -1257,6 +1262,15 @@ export default function SoloPlaylistPlayerPage() {
             fadeStartTime: fadeStartGlobalTime,
             songEndTime: songEndGlobalTime,
           };
+          preloadedActiveSongIdRef.current = nextSong.id;
+          setActiveSong(nextSong);
+          activeSongRef.current = nextSong;
+          setActiveDisplayKey(nextTrack.custom_key || nextSong.original_key || "G");
+          setCurrentTrackIndex(nextTrackIndex);
+          currentTrackIndexRef.current = nextTrackIndex;
+          setSections(targetSections);
+          sectionsRef.current = targetSections;
+          setCurrentSectionIndex(safeSecIdx);
           setQueuedTrackIndex(nextTrackIndex);
           setQueuedSectionIndex(targetSectionIndex);
           return true;
@@ -1283,6 +1297,18 @@ export default function SoloPlaylistPlayerPage() {
           fadeStartTime: fadeStartGlobalTime,
           songEndTime: songEndGlobalTime,
         };
+        setActiveSong(nextSong);
+        activeSongRef.current = nextSong;
+        setActiveDisplayKey(nextTrack.custom_key || nextSong.original_key || "G");
+        setCurrentTrackIndex(nextTrackIndex);
+        currentTrackIndexRef.current = nextTrackIndex;
+        const incomingSections =
+          nextTrack.custom_structure?.length
+            ? nextTrack.custom_structure
+            : nextSong.default_structure || [];
+        setSections(incomingSections);
+        sectionsRef.current = incomingSections;
+        setCurrentSectionIndex(targetSectionIndex);
         setQueuedTrackIndex(nextTrackIndex);
         setQueuedSectionIndex(targetSectionIndex);
         return true;
@@ -1306,6 +1332,7 @@ export default function SoloPlaylistPlayerPage() {
       nextTrackIndex: number,
       targetSectionIndex: number,
       songEndGlobalTime: number,
+      songStartGlobalTime: number,
     ) => {
       const nextTrack = tracksListRef.current[nextTrackIndex];
       if (!nextTrack?.songs) {
@@ -1318,23 +1345,31 @@ export default function SoloPlaylistPlayerPage() {
           cancelAnimationFrame(ytCrossfadeRafRef.current);
           ytCrossfadeRafRef.current = null;
         }
-        const nextSong = nextTrack.songs;
-        const offsetMs = nextSong.youtube_sync_offset_ms || 0;
-        const nextStartBeat =
-          targetSectionIndex === 0 && offsetMs !== 0
-            ? getYoutubeStartBeat(nextSong.tempo || 75, offsetMs)
-            : 0;
-        const beatDurationMs = 60000 / (nextSong.tempo || 75);
-        const nextStartTimestamp =
-          songEndGlobalTime - nextStartBeat * beatDurationMs;
-        executeJumpNow(
-          nextTrackIndex,
-          targetSectionIndex,
-          nextStartTimestamp,
-          false,
-          "start",
-          nextStartBeat,
+        const mountResult = mountTargetTrack(nextTrackIndex);
+        if (!mountResult) return;
+        const beatMap = compileTimelineBeatMap(
+          mountResult.sections,
+          mountResult.song.section_timings,
+          mountResult.sections.map(() => 0),
+          mountResult.song.default_structure,
         );
+        beatMapRef.current = beatMap;
+        playingTrackIndexRef.current = nextTrackIndex;
+        setPlayingTrackIndex(nextTrackIndex);
+        playingSongRef.current = mountResult.song;
+        playingSectionsRef.current = mountResult.sections;
+        currentSectionIndexRef.current = targetSectionIndex;
+        setCurrentSectionIndex(targetSectionIndex);
+        mdSectionStartTimeRef.current = songStartGlobalTime;
+        const audioCtx = getAudioContext();
+        const now = getPlaybackTime();
+        audioContextStartTimeRef.current =
+          (audioCtx ? audioCtx.currentTime + (songStartGlobalTime - now) / 1000 : 0) -
+          (beatMap.sectionStartBeats[targetSectionIndex] || 0) *
+            (60 / (mountResult.song.tempo || 75));
+        setQueuedTrackIndex(null);
+        setQueuedSectionIndex(null);
+        pendingQuantizedJumpRef.current = null;
         try {
           ytPlayerRef.current?.setVolume?.(
             Math.round(youtubeVolumeRef.current * 100),
@@ -1385,27 +1420,26 @@ export default function SoloPlaylistPlayerPage() {
       const audioCtx = getAudioContext();
       const now = getPlaybackTime();
       const downbeatAudioTime = audioCtx
-        ? audioCtx.currentTime + (songEndGlobalTime - now) / 1000
+        ? audioCtx.currentTime + (songStartGlobalTime - now) / 1000
         : 0;
       const beatSpeedSecs = 60 / (mountResult.song.tempo || 75);
       const targetAbsoluteBeat = beatMap.sectionStartBeats[safeSecIdx] || 0;
-      const syncOffsetSecs = Math.max(
-        0,
-        (mountResult.song.youtube_sync_offset_ms || 0) / 1000,
-      );
+      const syncOffsetSecs = targetSectionIndex === 0
+        ? 0
+        : Math.max(0, (mountResult.song.youtube_sync_offset_ms || 0) / 1000);
       const meter = getTimelineMeter(mountResult.song.section_timings);
       const beatUnit =
         meter.unitQuarterBeats * getMetronomeStep(clickSpeedRef.current);
 
-      mdSectionStartTimeRef.current = songEndGlobalTime;
+      mdSectionStartTimeRef.current = songStartGlobalTime;
       audioContextStartTimeRef.current =
         downbeatAudioTime - targetAbsoluteBeat * beatSpeedSecs;
       localClockRef.current = {
         audioTime: downbeatAudioTime,
-        globalTime: songEndGlobalTime,
+        globalTime: songStartGlobalTime,
         sourceStartAt: downbeatAudioTime,
         sourceOffset: syncOffsetSecs + targetAbsoluteBeat * beatSpeedSecs,
-        sourceGlobalTime: songEndGlobalTime,
+        sourceGlobalTime: songStartGlobalTime,
       };
       lastAudioBeatRef.current =
         Math.max(0, Math.ceil((targetAbsoluteBeat - 0.0001) / beatUnit)) *
@@ -1551,6 +1585,7 @@ export default function SoloPlaylistPlayerPage() {
     onTriggerSongCrossfade: handleTriggerSongCrossfade,
     onCompleteSongCrossfade: handleCompleteSongCrossfade,
     getGlobalTime: getPlaybackTime,
+    getMediaSyncOffsetMs: () => mediaSyncOffsetMsRef.current,
     getYoutubeTime: () => {
       if (
         ytPlayerRef.current &&

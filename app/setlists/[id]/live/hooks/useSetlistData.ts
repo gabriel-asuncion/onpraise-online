@@ -20,7 +20,10 @@ export function useSetlistData(setlistId: string, supabase: ReturnType<typeof cr
   const { realUserId } = useEngine();
   const [loadState, setLoadState] = useState<SetlistLoadState>("loading");
   const [retryCount, setRetryCount] = useState(0);
+  const [refreshCount, setRefreshCount] = useState(0);
   const [loadedSetlistId, setLoadedSetlistId] = useState<string | null>(null);
+  const loadedSetlistIdRef = useRef<string | null>(null);
+  const processedRefreshCountRef = useRef(0);
   const [loadingStatus, setLoadingStatus] = useState("Initializing performance space...");
   const [setlistName, setNewSetlistName] = useState("Live Performance Setlist");
   const [setlistEventName, setSetlistEventName] = useState("Event");
@@ -49,22 +52,31 @@ export function useSetlistData(setlistId: string, supabase: ReturnType<typeof cr
 
   useEffect(() => {
     let isCurrentActiveMount = true;
-    setLoadState("loading");
-    setLoadingStatus("Initializing performance space...");
-    setLoadedSetlistId(null);
-    setNewSetlistName("Live Performance Setlist");
-    setSetlistTeamId(null);
-    setSetlistEventName("Event");
-    setSetlistTrackTitles([]);
-    setTracksList([]);
-    tracksListRef.current = [];
-    setCurrentTrackIndex(0);
-    currentTrackIndexRef.current = 0;
-    setActiveSong(null);
-    activeSongRef.current = null;
-    setSections([]);
-    sectionsRef.current = [];
-    setActiveDisplayKey("G");
+    const isBackgroundRefresh =
+      refreshCount !== processedRefreshCountRef.current &&
+      loadedSetlistIdRef.current === setlistId;
+    processedRefreshCountRef.current = refreshCount;
+    const previousTrackId = tracksListRef.current[currentTrackIndexRef.current]?.id;
+
+    if (!isBackgroundRefresh) {
+      setLoadState("loading");
+      setLoadingStatus("Initializing performance space...");
+      setLoadedSetlistId(null);
+      loadedSetlistIdRef.current = null;
+      setNewSetlistName("Live Performance Setlist");
+      setSetlistTeamId(null);
+      setSetlistEventName("Event");
+      setSetlistTrackTitles([]);
+      setTracksList([]);
+      tracksListRef.current = [];
+      setCurrentTrackIndex(0);
+      currentTrackIndexRef.current = 0;
+      setActiveSong(null);
+      activeSongRef.current = null;
+      setSections([]);
+      sectionsRef.current = [];
+      setActiveDisplayKey("G");
+    }
 
     async function initializeEnvironment() {
       if (!setlistId) {
@@ -78,6 +90,7 @@ export function useSetlistData(setlistId: string, supabase: ReturnType<typeof cr
           const cached = await getOfflineSetlist(setlistId, realUserId);
           if (!isCurrentActiveMount) return;
           setLoadedSetlistId(setlistId);
+          loadedSetlistIdRef.current = setlistId;
           if (!cached || !cached.tracks.length) {
             setLoadingStatus("This setlist has not been downloaded for offline use.");
             setLoadState("error");
@@ -127,6 +140,15 @@ export function useSetlistData(setlistId: string, supabase: ReturnType<typeof cr
         }
 
         if (rawQueryData && rawQueryData.length > 0) {
+          const missingSongRows = rawQueryData.filter((row) => {
+            const song = Array.isArray(row.songs) ? row.songs[0] : row.songs;
+            return !song;
+          });
+          if (missingSongRows.length > 0) {
+            throw new Error(
+              "Some songs in this setlist are not available to your account. The setlist was not partially loaded."
+            );
+          }
           const songIds = [...new Set(rawQueryData.flatMap((row) => {
             const song = Array.isArray(row.songs) ? row.songs[0] : row.songs;
             return song?.id ? [song.id] : [];
@@ -195,16 +217,23 @@ export function useSetlistData(setlistId: string, supabase: ReturnType<typeof cr
           
           if (isCurrentActiveMount) {
             setLoadedSetlistId(setlistId);
+            loadedSetlistIdRef.current = setlistId;
             setSetlistTrackTitles(trackTitles);
             setTracksList(cleanTracks);
             tracksListRef.current = cleanTracks;
-            const firstItem = cleanTracks[0];
+            const preservedIndex = previousTrackId
+              ? cleanTracks.findIndex((track) => track.id === previousTrackId)
+              : -1;
+            const nextIndex = preservedIndex >= 0
+              ? preservedIndex
+              : Math.min(currentTrackIndexRef.current, Math.max(0, cleanTracks.length - 1));
+            const firstItem = cleanTracks[nextIndex];
             const firstSong = firstItem?.songs;
             if (firstItem && firstSong) {
               setActiveSong(firstSong);
               activeSongRef.current = firstSong;
-              setCurrentTrackIndex(0);
-              currentTrackIndexRef.current = 0;
+              setCurrentTrackIndex(nextIndex);
+              currentTrackIndexRef.current = nextIndex;
               setActiveDisplayKey(firstItem.custom_key || firstSong.original_key || "G");
               const initialSections = firstItem.custom_structure || [];
               setSections(initialSections);
@@ -219,6 +248,7 @@ export function useSetlistData(setlistId: string, supabase: ReturnType<typeof cr
           if (isCurrentActiveMount) {
             setLoadingStatus("This setlist has no songs yet.");
             setLoadedSetlistId(setlistId);
+            loadedSetlistIdRef.current = setlistId;
             setLoadState("empty");
           }
         }
@@ -226,6 +256,7 @@ export function useSetlistData(setlistId: string, supabase: ReturnType<typeof cr
         if (isCurrentActiveMount) {
           setLoadingStatus(err instanceof Error ? err.message : "Unable to load this setlist. Check your connection and try again.");
           setLoadedSetlistId(setlistId);
+          loadedSetlistIdRef.current = setlistId;
           setLoadState("error");
         }
       }
@@ -233,7 +264,62 @@ export function useSetlistData(setlistId: string, supabase: ReturnType<typeof cr
 
     initializeEnvironment();
     return () => { isCurrentActiveMount = false; };
-  }, [setlistId, retryCount, supabase, realUserId, localMode]);
+  }, [setlistId, retryCount, refreshCount, supabase, realUserId, localMode]);
+
+  useEffect(() => {
+    if (!setlistId || !realUserId || localMode) return;
+    let refreshTimer: ReturnType<typeof setTimeout> | null = null;
+    const scheduleRefresh = () => {
+      if (refreshTimer) clearTimeout(refreshTimer);
+      refreshTimer = setTimeout(() => {
+        refreshTimer = null;
+        setRefreshCount((count) => count + 1);
+      }, 120);
+    };
+    const isLoadedSong = (songId: unknown) =>
+      typeof songId === "string" &&
+      tracksListRef.current.some((track) => track.songs?.id === songId);
+
+    const channel = supabase
+      .channel(`setlist_data_${setlistId}`)
+      .on(
+        "postgres_changes",
+        { event: "*", schema: "public", table: "setlist_songs", filter: `setlist_id=eq.${setlistId}` },
+        scheduleRefresh
+      )
+      .on(
+        "postgres_changes",
+        { event: "UPDATE", schema: "public", table: "setlists", filter: `id=eq.${setlistId}` },
+        scheduleRefresh
+      )
+      .on("postgres_changes", { event: "*", schema: "public", table: "songs" }, (payload) => {
+        const row = (payload.new && typeof payload.new === "object" ? payload.new : {}) as { id?: unknown };
+        const oldRow = (payload.old && typeof payload.old === "object" ? payload.old : {}) as { id?: unknown };
+        if (isLoadedSong(row.id ?? oldRow.id)) scheduleRefresh();
+      })
+      .on("postgres_changes", { event: "*", schema: "public", table: "song_sections" }, (payload) => {
+        const row = (payload.new && typeof payload.new === "object" ? payload.new : {}) as { song_id?: unknown };
+        const oldRow = (payload.old && typeof payload.old === "object" ? payload.old : {}) as { song_id?: unknown };
+        if (isLoadedSong(row.song_id ?? oldRow.song_id)) scheduleRefresh();
+      })
+      .subscribe();
+
+    const handleReturn = () => scheduleRefresh();
+    window.addEventListener("online", handleReturn);
+    window.addEventListener("focus", handleReturn);
+    const handleVisibility = () => {
+      if (document.visibilityState === "visible") scheduleRefresh();
+    };
+    document.addEventListener("visibilitychange", handleVisibility);
+
+    return () => {
+      if (refreshTimer) clearTimeout(refreshTimer);
+      window.removeEventListener("online", handleReturn);
+      window.removeEventListener("focus", handleReturn);
+      document.removeEventListener("visibilitychange", handleVisibility);
+      void supabase.removeChannel(channel);
+    };
+  }, [setlistId, supabase, realUserId, localMode]);
 
   // ✅ SURGICAL FIX: Return the newly mounted sections directly so the caller doesn't have to wait for React state!
   const mountTargetSetlistTrackIndex = (trackIndex: number) => {
