@@ -15,17 +15,18 @@ export type FeedbackScene = Map<string, { control: FeedbackControl; active: bool
 export function getMidiOutputs<T extends Pick<FeedbackOutput, "state" | "name">>(
   access: { outputs: { values(): IterableIterator<T> } },
   pairedDeviceName: string | null,
+  pairedDeviceId: string | null = null,
 ): T[] {
+  if (!pairedDeviceId && !pairedDeviceName) return [];
   const outputs = [...access.outputs.values()].filter((output) => output.state !== "disconnected");
-  if (!pairedDeviceName) return outputs;
+  if (!pairedDeviceName) return [];
   const keyword = pairedDeviceName.toLowerCase()
     .replace(/midiin\d*|midiout\d*|\(in\)|\(out\)|input|output/g, "")
     .trim();
-  const matched = outputs.filter((output) => {
+  return outputs.filter((output) => {
     const name = output.name?.toLowerCase() ?? "";
     return (keyword.length > 2 && name.includes(keyword)) || name.includes("smc");
   });
-  return matched.length ? matched : outputs;
 }
 
 export function syncFeedbackOutputs<T extends FeedbackOutput>(

@@ -229,6 +229,7 @@ export function useMidiLearn(
   const [outputNames, setOutputNames] = useState<string[]>([]);
   const [outputRevision, setOutputRevision] = useState(0);
   const feedbackStateRef = useRef(new Map<MidiOutputLike, FeedbackScene>());
+  const recentSentMessagesRef = useRef<Array<{ command: number; channel: number; number: number; sentAt: number }>>([]);
   const lastFeedbackArgsRef = useRef<{
     placementOpen: boolean;
     catalogOpen: boolean;
@@ -378,7 +379,20 @@ export function useMidiLearn(
       const activeProfile = profileDocumentRef.current.profiles.find(
         (profile) => profile.id === activeProfileIdRef.current,
       );
-      if (activeProfile?.pairedDeviceId && input.id !== activeProfile.pairedDeviceId) return;
+      if (!activeProfile?.pairedDeviceId || input.id !== activeProfile.pairedDeviceId) return;
+      if (type === "note" || type === "cc") {
+        const now = performance.now();
+        recentSentMessagesRef.current = recentSentMessagesRef.current.filter((entry) => now - entry.sentAt < 120);
+        const normalizedCommand = command === 0x80 ? 0x90 : command;
+        const isEcho = recentSentMessagesRef.current.some(
+          (entry) =>
+            entry.command === normalizedCommand &&
+            entry.channel === channel &&
+            entry.number === number &&
+            (command === 0x80 || value === 0 || value === 127),
+        );
+        if (isEcho) return;
+      }
       if (learningActionIdRef.current) {
         if (type === "note" && !noteOn) return;
         const actionId = learningActionIdRef.current;
@@ -653,7 +667,31 @@ export function useMidiLearn(
   ) => {
     lastFeedbackArgsRef.current = { placementOpen, catalogOpen, beat, enabled };
     const profile = profileDocumentRef.current.profiles.find((item) => item.id === activeProfileIdRef.current);
-    const outputs = profile ? getMidiOutputs({ outputs: outputsRef.current }, profile.pairedDeviceName) : [];
+    const matchedOutputs = profile
+      ? getMidiOutputs({ outputs: outputsRef.current }, profile.pairedDeviceName, profile.pairedDeviceId)
+      : [];
+    const outputs = profile?.pairedDeviceId
+      ? matchedOutputs.map((output) => ({
+          ...output,
+          send: (data: number[]) => {
+            if (data.length >= 3) {
+              const cmd = data[0] & 0xf0;
+              const ch = data[0] & 0x0f;
+              const num = data[1];
+              const vel = data[2];
+              if ((cmd === 0x90 || cmd === 0x80 || cmd === 0xb0) && vel > 0) {
+                recentSentMessagesRef.current.push({
+                  command: cmd === 0x80 ? 0x90 : cmd,
+                  channel: ch,
+                  number: num,
+                  sentAt: performance.now(),
+                });
+              }
+            }
+            return output.send(data);
+          },
+        }))
+      : [];
     const shortcutControls: Array<{ control: FeedbackControl; active: boolean }> = [];
     let beatControls: Array<{ control: FeedbackControl; beat: number }> = [];
     const firstBeat = bindingsRef.current.BEAT_LIGHT_1;
