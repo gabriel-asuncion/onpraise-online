@@ -7,6 +7,7 @@ import { useEngine } from "../../context/EngineContext";
 import { useOnlineStatus } from "../../context/NetworkContext";
 import PageSkeleton from '../../../components/PageSkeleton';
 import SongContentTypeBadge from "../../../components/SongContentTypeBadge";
+import { toAppPath } from "../../../lib/app-url";
 
 import { getSongContentType } from "../../setlists/[id]/live/utils/setlist-helpers";
 
@@ -30,7 +31,7 @@ export default function SongDashboardPage() {
   const { isOnline, openNoConnectionModal } = useOnlineStatus();
   const editSong = (id = "new") => {
     if (!isOnline) { openNoConnectionModal(id === "new" ? "Creating a song" : "Editing a song"); return; }
-    router.push(`/songs/${id}/edit`);
+    router.push(toAppPath(`/songs/${id}/edit`));
   };
 
   const [loading, setLoading] = useState(true);
@@ -284,7 +285,7 @@ export default function SongDashboardPage() {
                         </button>
                         
                         <button 
-                          onClick={() => router.push(`/songs/${song.id}`)} 
+                          onClick={() => router.push(toAppPath(`/songs/${song.id}`))}
                           className="h-7 px-2.5 rounded-md bg-[#202022] text-zinc-300 hover:bg-[#2C2C2E] text-[10px] font-bold transition-colors cursor-pointer border border-zinc-700 shadow-sm flex items-center justify-center gap-1 shrink-0 active:scale-95"
                           title="View Song"
                         >

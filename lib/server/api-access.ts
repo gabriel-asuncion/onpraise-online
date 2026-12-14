@@ -1,17 +1,32 @@
 import { NextResponse } from "next/server";
+import { createClient as createSupabaseClient } from "@supabase/supabase-js";
 import type { User } from "@supabase/supabase-js";
 import { createClient } from "../../utils/supabase/server";
 
 type ApiAccessResult =
-  | { ok: true; user: User; release: () => Promise<void> }
+  | { ok: true; user: User; supabase: Awaited<ReturnType<typeof createClient>>; release: () => Promise<void> }
   | { ok: false; response: NextResponse };
 
 export async function requireRateLimitedUser(
+  request: Request,
   route: string,
   limit = 30,
 ): Promise<ApiAccessResult> {
-  const supabase = await createClient();
-  const { data: { user }, error: authError } = await supabase.auth.getUser();
+  const authorization = request.headers.get("authorization")?.trim();
+  const bearerToken = authorization?.match(/^Bearer\s+(.+)$/i)?.[1];
+  const supabase = bearerToken
+    ? createSupabaseClient(
+        process.env.NEXT_PUBLIC_SUPABASE_URL!,
+        process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!,
+        {
+          auth: { persistSession: false, autoRefreshToken: false },
+          global: { headers: { Authorization: `Bearer ${bearerToken}` } },
+        },
+      )
+    : await createClient();
+  const { data: { user }, error: authError } = bearerToken
+    ? await supabase.auth.getUser(bearerToken)
+    : await supabase.auth.getUser();
   if (authError || !user) {
     return {
       ok: false,
@@ -64,6 +79,7 @@ export async function requireRateLimitedUser(
   return {
     ok: true,
     user,
+    supabase,
     release: async () => {
       try {
         const { error: releaseError } = await supabase.rpc("release_api_request_slot", {

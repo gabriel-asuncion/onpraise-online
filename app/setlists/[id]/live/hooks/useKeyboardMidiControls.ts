@@ -8,6 +8,8 @@ import { getMidiFaderValue, isMidiActionAllowedInEq, matchesPairedMidiMapping, s
 import { clearEqualizerOutputs, clearQueuedMidiOutputs } from "./equalizer";
 import { useLightShow, type LightShowPlayback } from "./useLightShow";
 import { useControlFeedback } from "./useControlFeedback";
+import { useMidi } from "../../../../context/MidiContext";
+import { isMidiLoopback } from "../../../../../lib/midi/loopback";
 import { feedbackKey } from "../../../../songs/[id]/edit/midiFeedback";
 import {
   createMidiControllerProfile,
@@ -292,13 +294,14 @@ export function useKeyboardMidiControls(
 ) {
   const { realUserId } = useEngine();
   const { isOnline } = useOnlineStatus();
+  const sharedMidi = useMidi();
+  const devices = sharedMidi.devices;
+  const outputNames = sharedMidi.outputs.map((output) => output.name);
+  const isMidiSupported = sharedMidi.isSupported;
   const [preferences, setPreferences] = useState(EMPTY_CONTROL_PREFERENCES);
   const [isLoading, setIsLoading] = useState(true);
   const [isSaving, setIsSaving] = useState(false);
   const [preferenceError, setPreferenceError] = useState<string | null>(null);
-  const [devices, setDevices] = useState<MidiDeviceOption[]>([]);
-  const [outputNames, setOutputNames] = useState<string[]>([]);
-  const [isMidiSupported, setIsMidiSupported] = useState(true);
   const [midiError, setMidiError] = useState<string | null>(null);
   const [lastMidiMessage, setLastMidiMessage] = useState<string | null>(null);
   const [learningAction, setLearningAction] = useState<ControlActionId | null>(null);
@@ -511,53 +514,15 @@ export function useKeyboardMidiControls(
     });
   }, [activeProfileId, isLoading, preferences, userId]);
 
-  const refreshDevices = useCallback((access: MidiAccessLike) => {
-    const inputs = Array.from(access.inputs.values()).map((input) => ({
-      id: input.id,
-      name: input.name?.trim() || "MIDI device",
-      state: input.state,
-    }));
-    const outputs = [...access.outputs.values()].filter((output) => output.state !== "disconnected");
-    const snapshot = JSON.stringify([inputs, outputs.map((output) => [output.id, output.name, output.state])]);
-    if (snapshot === portSnapshotRef.current) return;
-    portSnapshotRef.current = snapshot;
-    setDevices(inputs);
-    setOutputNames(outputs.map((output) => output.name?.trim() || "Unnamed MIDI output"));
-    setOutputRevision((revision) => revision + 1);
-  }, []);
-
-  const scanMidiDevices = useCallback(async () => {
-    if (typeof navigator === "undefined") return;
-    if (accessRef.current) {
-      refreshDevices(accessRef.current);
-      return;
-    }
-    const midiNavigator = navigator as Navigator & {
-      requestMIDIAccess?: () => Promise<MidiAccessLike>;
-    };
-    if (!midiNavigator.requestMIDIAccess) {
-      setIsMidiSupported(false);
-      setMidiError("Web MIDI is not supported in this browser. Try a supported desktop browser over HTTPS.");
-      return;
-    }
-
-    try {
-      const access = await midiNavigator.requestMIDIAccess() as unknown as MidiAccessLike;
-      accessRef.current = access;
-      setIsMidiSupported(true);
-      setMidiError(null);
-      refreshDevices(access);
-      access.onstatechange = () => refreshDevices(access);
-    } catch (error) {
-      setMidiError(error instanceof Error ? error.message : "MIDI access was denied.");
-    }
-  }, [refreshDevices]);
-
   useEffect(() => {
-    let active = true;
-    queueMicrotask(() => { if (active) void scanMidiDevices(); });
-    return () => { active = false; };
-  }, [scanMidiDevices]);
+    accessRef.current = sharedMidi.access as unknown as MidiAccessLike | null;
+    portSnapshotRef.current = "";
+    setOutputRevision((revision) => revision + 1);
+  }, [sharedMidi.access, sharedMidi.devices, sharedMidi.outputs]);
+
+  const scanMidiDevices = useCallback(() => {
+    void sharedMidi.scan();
+  }, [sharedMidi]);
 
   useEffect(() => {
     const access = accessRef.current;
@@ -580,6 +545,7 @@ export function useKeyboardMidiControls(
     access.inputs.forEach((input) => {
       previousHandlers.set(input, input.onmidimessage);
       input.onmidimessage = (event) => {
+        if (isMidiLoopback(event.data)) return;
         const [status, number, velocity = 0] = event.data;
         if (status === undefined || number === undefined) return;
         const command = status & 0xf0;
@@ -1025,7 +991,7 @@ export function useKeyboardMidiControls(
     beatNoteCount,
     setBeatNoteCount,
     isMidiSupported,
-    midiError,
+    midiError: midiError ?? sharedMidi.error,
     learningAction,
     scanMidiDevices,
     pairDevice,

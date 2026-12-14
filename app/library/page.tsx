@@ -6,6 +6,7 @@ import { createClient } from "../../utils/supabase/client";
 import { useEngine } from "../context/EngineContext";
 import { getAllSongIdsWithStems } from "../../lib/offline-audio";
 import PageSkeleton from "../../components/PageSkeleton";
+import { toAppPath } from "../../lib/app-url";
 
 interface PlaylistSummary {
   id: string;
@@ -203,7 +204,7 @@ export default function LibraryPage() {
       setIsCreateModalOpen(false);
       setNewTitle("");
       setNewDescription("");
-      router.push(`/library/${data.id}`);
+      router.push(toAppPath(`/library/${data.id}`));
     } catch (err: any) {
       alert(err?.message || "Could not create playlist.");
     } finally {
@@ -228,7 +229,7 @@ export default function LibraryPage() {
       if (error) throw error;
       window.dispatchEvent(new Event("onpraise-library-shares-updated"));
       if (decision === "accepted" && typeof clonedId === "string") {
-        router.push(`/library/${clonedId}`);
+        router.push(toAppPath(`/library/${clonedId}`));
         return;
       }
       await loadLibrary();
@@ -529,7 +530,7 @@ export default function LibraryPage() {
             {filteredPlaylists.map((pl) => (
               <div
                 key={pl.id}
-                onClick={() => router.push(`/library/${pl.id}`)}
+                onClick={() => router.push(toAppPath(`/library/${pl.id}`))}
                 className={
                   viewMode === "grid"
                     ? "bg-surface-container-low rounded-2xl p-4 shadow-sm border border-outline-variant/30 hover:border-primary/50 transition-all cursor-pointer flex flex-col justify-between gap-3 relative"
@@ -592,7 +593,7 @@ export default function LibraryPage() {
                     <button
                       type="button"
                       onClick={() =>
-                        router.push(`/library/${pl.id}/play?autoplay=1`)
+                        router.push(toAppPath(`/library/${pl.id}/play?autoplay=1`))
                       }
                       aria-label={`Play ${pl.title}`}
                       className="w-9 h-9 rounded-full bg-primary-container hover:bg-primary text-on-primary flex items-center justify-center transition-colors cursor-pointer border border-primary/20"
@@ -626,7 +627,7 @@ export default function LibraryPage() {
                           type="button"
                           onClick={() => {
                             setActiveMenuPlaylistId(null);
-                            router.push(`/library/${pl.id}`);
+                            router.push(toAppPath(`/library/${pl.id}`));
                           }}
                           className="w-full text-left px-3.5 py-2 text-xs font-bold text-on-surface hover:bg-surface-bright cursor-pointer"
                         >
@@ -663,7 +664,7 @@ export default function LibraryPage() {
                   {filteredBookmarked.map((song) => (
                     <div
                       key={song.id}
-                      onClick={() => router.push(`/songs/${song.id}`)}
+                      onClick={() => router.push(toAppPath(`/songs/${song.id}`))}
                       className="flex items-center justify-between p-4 rounded-2xl bg-surface-container-low hover:border-primary/50 border border-outline-variant/30 cursor-pointer transition-all shadow-sm"
                     >
                       <div className="min-w-0">

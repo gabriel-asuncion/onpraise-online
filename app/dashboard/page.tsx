@@ -8,6 +8,7 @@ import { useEngine } from "../context/EngineContext";
 import PageSkeleton from '../../components/PageSkeleton';
 import { resolveAccountLandingDecision } from "../../lib/account-routing";
 import { getInvitationPath, normalizeJoinCode } from "../../lib/invitations";
+import { getPublicEmbedOrigin, toAppPath } from "../../lib/app-url";
 import { getOfflineAuthSnapshot, isNetworkFailure } from "../../lib/offline-auth";
 import { useOnlineStatus } from "../context/NetworkContext";
 
@@ -262,7 +263,7 @@ export default function DashboardPage() {
       if (!authData?.user) {
         if (!hasRedirectedRef.current) {
           hasRedirectedRef.current = true;
-          const loginUrl = new URL("/login", window.location.origin);
+          const loginUrl = new URL("/login", "https://app.local");
           const invite = new URLSearchParams(window.location.search).get("invite") ||
             localStorage.getItem("onpraise_pending_invite");
           if (invite) loginUrl.searchParams.set("invite", invite);
@@ -305,7 +306,7 @@ export default function DashboardPage() {
 
       if (accountDecision.destination === "/onboarding") {
         const invite = normalizeJoinCode(localStorage.getItem("onpraise_pending_invite"));
-        const onboardingUrl = new URL("/onboarding", window.location.origin);
+        const onboardingUrl = new URL("/onboarding", "https://app.local");
         if (invite) onboardingUrl.searchParams.set("invite", invite);
         if (!hasRedirectedRef.current) {
           hasRedirectedRef.current = true;
@@ -498,7 +499,7 @@ export default function DashboardPage() {
             'playsinline': 1, 
             'controls': 0, 
             'disablekb': 1,
-            'origin': typeof window !== 'undefined' ? window.location.origin : '*' 
+            'origin': getPublicEmbedOrigin()
         }, 
         events: {
           'onReady': (event: any) => {
@@ -991,7 +992,7 @@ export default function DashboardPage() {
                           </button>
 
                           <button 
-                            onClick={() => activePracticeSong && router.push(`/songs/${activePracticeSong.id}`)}
+                            onClick={() => activePracticeSong && router.push(toAppPath(`/songs/${activePracticeSong.id}`))}
                             disabled={!activePracticeSong}
                             className="px-2 py-2 rounded-xl bg-surface-container-high hover:bg-surface-bright text-on-surface font-headline-title-mobile text-[12px] active:scale-95 transition-all border border-outline-variant/30 disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer flex items-center gap-1.5 shadow-sm"
                           >
@@ -1115,7 +1116,7 @@ export default function DashboardPage() {
                                 <span className="text-[11px] font-black text-on-surface uppercase tracking-wider">{sl.title}</span>
                               </div>
                               <button 
-                                onClick={() => router.push(`/setlists/${sl.id}/live`)}
+                                onClick={() => router.push(toAppPath(`/setlists/${sl.id}/live`))}
                                 className="px-2.5 py-1.5 rounded-lg bg-primary-container/20 text-primary hover:bg-primary-container hover:text-on-primary-container text-[10px] font-bold flex items-center gap-1.5 transition-colors border border-primary/20 cursor-pointer shadow-sm"
                               >
                                 {/* ✅ SURGICAL FIX: Reduced star icon from 14px to 12px */}
@@ -1149,7 +1150,7 @@ export default function DashboardPage() {
                                         </div>
                                         
                                         <div className="flex flex-col items-end justify-between h-full shrink-0 gap-3">
-                                          <button onClick={(e) => { e.stopPropagation(); router.push(`/songs/${song.id}`); }} className="px-3 py-1.5 rounded-lg bg-primary-container hover:bg-primary border border-primary/20 text-on-primary font-label-sm text-[10px] font-bold flex items-center gap-1.5 shadow-sm active:scale-95 transition-all cursor-pointer">
+                                          <button onClick={(e) => { e.stopPropagation(); router.push(toAppPath(`/songs/${song.id}`)); }} className="px-3 py-1.5 rounded-lg bg-primary-container hover:bg-primary border border-primary/20 text-on-primary font-label-sm text-[10px] font-bold flex items-center gap-1.5 shadow-sm active:scale-95 transition-all cursor-pointer">
                                             <span className="material-symbols-outlined !text-[16px]">music_note</span>View Chords
                                           </button>
                                           
@@ -1235,7 +1236,7 @@ export default function DashboardPage() {
                  return (
                    <div 
                      key={evt.id}
-                     onClick={() => router.push(`/events/${evt.id}`)}
+                     onClick={() => router.push(toAppPath(`/events/${evt.id}`))}
                      className="flex items-center justify-between p-3 rounded-xl bg-surface-container border border-outline-variant/10 hover:border-outline-variant/30 transition-colors cursor-pointer group"
                    >
                      <div className="flex items-center gap-3.5 min-w-0">

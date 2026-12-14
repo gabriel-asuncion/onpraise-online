@@ -8,6 +8,7 @@ import { useOnlineStatus } from "../../context/NetworkContext";
 import PageSkeleton from "../../../components/PageSkeleton";
 import SongContentTypeBadge from "../../../components/SongContentTypeBadge";
 import { getSongContentType } from "../../setlists/[id]/live/utils/setlist-helpers";
+import { toAppPath } from "../../../lib/app-url";
 
 interface PendingSong {
   id: string;
@@ -170,11 +171,13 @@ export default function ApprovalsDashboardPage() {
                   role="link"
                   tabIndex={0}
                   aria-label={`View ${song.title}`}
-                  onClick={() => router.push(`/songs/${song.id}`)}
+                  onClick={() => {
+                    router.push(toAppPath(`/songs/${song.id}`));
+                  }}
                   onKeyDown={(event) => {
                     if (event.target === event.currentTarget && (event.key === "Enter" || event.key === " ")) {
                       event.preventDefault();
-                      router.push(`/songs/${song.id}`);
+                      router.push(toAppPath(`/songs/${song.id}`));
                     }
                   }}
                   className={`relative overflow-hidden z-0 bg-[#18181A] rounded-2xl p-5 shadow-lg flex flex-col h-full transition-all duration-200 border border-zinc-800/80 hover:border-zinc-700 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary ${
@@ -251,15 +254,15 @@ export default function ApprovalsDashboardPage() {
                     {/* Right: Operational Actions */}
                     <div className="flex items-center gap-1.5 overflow-hidden justify-end w-full">
                       <button 
-                        onClick={() => isOnline ? router.push(`/songs/${song.id}/edit`) : openNoConnectionModal("Editing a song")} aria-disabled={!isOnline}
+                        onClick={() => isOnline ? router.push(toAppPath(`/songs/${song.id}/edit`)) : openNoConnectionModal("Editing a song")} aria-disabled={!isOnline}
                         className={`h-7 px-2.5 rounded-md bg-[#202022] text-zinc-300 hover:bg-[#2C2C2E] text-[10px] font-bold transition-colors cursor-pointer border border-zinc-700 shadow-sm flex items-center justify-center gap-1 shrink-0 active:scale-95 ${!isOnline ? "opacity-50 cursor-not-allowed" : ""}`}
                         title="Edit Song"
                       >
                         <span className="material-symbols-outlined" style={{ fontSize: '12px' }}>edit</span>
                         <span className="hidden lg:inline">Edit</span>
                       </button>
-                      <button 
-                        onClick={() => router.push(`/songs/${song.id}`)} 
+                      <button
+                        onClick={() => router.push(toAppPath(`/songs/${song.id}`))}
                         className="h-7 px-2.5 rounded-md bg-[#202022] text-zinc-300 hover:bg-[#2C2C2E] text-[10px] font-bold transition-colors cursor-pointer border border-zinc-700 shadow-sm flex items-center justify-center gap-1 shrink-0 active:scale-95"
                         title="View Song"
                       >

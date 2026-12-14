@@ -4,6 +4,7 @@ import React, { useEffect, useState, useRef } from "react";
 import { useRouter, usePathname } from "next/navigation";
 import { createClient } from "../utils/supabase/client";
 import { useEngine } from "../app/context/EngineContext";
+import { toAppPath } from "../lib/app-url";
 
 interface AssignedEvent {
   id: string;
@@ -170,7 +171,7 @@ export default function LiveRehearsalFab() {
     // Automatically digs through the object to find the Setlist ID, no matter how Supabase returned it.
     // If it absolutely can't find one, it safely falls back to the Event ID to prevent a crash.
     const targetSetlistId = ev.setlist_id || (Array.isArray(ev.setlists) ? ev.setlists[0]?.id : ev.setlists?.id) || ev.id;
-    return `/setlists/${targetSetlistId}/live`;
+    return toAppPath(`/setlists/${targetSetlistId}/live`);
   };
 
   const handleFabClick = () => {

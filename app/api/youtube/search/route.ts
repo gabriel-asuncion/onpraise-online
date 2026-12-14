@@ -9,7 +9,7 @@ export async function GET(request: Request) {
     return NextResponse.json({ error: 'Search query must be between 1 and 150 characters.' }, { status: 400 });
   }
 
-  const access = await requireRateLimitedUser("youtube-search", 30);
+  const access = await requireRateLimitedUser(request, "youtube-search", 30);
   if (!access.ok) return access.response;
 
   try {

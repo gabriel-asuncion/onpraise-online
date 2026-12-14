@@ -1,18 +1,19 @@
-import { redirect } from "next/navigation";
+"use client";
+
+import { useEffect } from "react";
+import { useRouter } from "next/navigation";
 import { getEntryPath } from "../lib/account-routing";
 
-export default async function HomePage({
-  searchParams,
-}: {
-  searchParams: Promise<Record<string, string | string[] | undefined>>;
-}) {
-  const params = new URLSearchParams();
-  for (const [key, value] of Object.entries(await searchParams)) {
-    if (Array.isArray(value)) {
-      value.forEach((item) => params.append(key, item));
-    } else if (value !== undefined) {
-      params.set(key, value);
-    }
-  }
-  redirect(getEntryPath(params));
+export default function HomePage() {
+  const router = useRouter();
+
+  useEffect(() => {
+    router.replace(getEntryPath(new URLSearchParams(window.location.search)));
+  }, [router]);
+
+  return (
+    <div className="flex min-h-screen items-center justify-center bg-surface text-on-surface">
+      <span className="size-8 animate-spin rounded-full border-2 border-primary/30 border-t-primary" aria-label="Opening Worship Matrix" />
+    </div>
+  );
 }

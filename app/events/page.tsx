@@ -7,6 +7,7 @@ import FloatingActionMenu from "../../components/FloatingActionMenu";
 import { useEngine } from "../context/EngineContext";
 import { getUserTeam, getAllProfiles } from "../../utils/supabase/actions";
 import PageSkeleton from '../../components/PageSkeleton';
+import { toAppPath } from "../../lib/app-url";
 
 interface EventItem { 
   id: string; 
@@ -177,7 +178,7 @@ export default function EventsManagerPage() {
         setEventDesc("");
         setEventServiceType("Divine Service");
         await loadEventsData();
-        router.push(`/events/${data.id}`);
+        router.push(toAppPath(`/events/${data.id}`));
       }
     } catch (err) {
       console.error(err);
@@ -415,7 +416,7 @@ export default function EventsManagerPage() {
               return (
                 <div 
                   key={evt.id}
-                  onClick={() => router.push(`/events/${evt.id}`)}
+                  onClick={() => router.push(toAppPath(`/events/${evt.id}`))}
                   className={`bg-white border border-zinc-200 p-5 rounded-2xl hover:border-blue-500 hover:shadow-md transition-all cursor-pointer shadow-sm flex flex-col justify-between min-h-[165px] group relative overflow-hidden ${
                     isPlanExpired ? "opacity-75 bg-zinc-50/50 hover:bg-zinc-50" : ""
                   }`}

@@ -50,7 +50,7 @@ export async function GET(request: Request) {
     );
   }
 
-  const access = await requireRateLimitedUser("chord-search", 15);
+  const access = await requireRateLimitedUser(request, "chord-search", 15);
   if (!access.ok) return access.response;
 
   try {

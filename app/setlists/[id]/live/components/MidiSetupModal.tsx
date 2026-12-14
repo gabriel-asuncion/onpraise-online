@@ -12,6 +12,7 @@ import {
 } from "../hooks/useKeyboardMidiControls";
 import MidiProfileSwitcher from "../../../../components/MidiProfileSwitcher";
 import type { MidiProfilesDocument } from "../hooks/midiProfiles";
+import { useMidi } from "../../../../context/MidiContext";
 
 export interface MidiSetupModalProps {
   preferences: UserControlPreferences;
@@ -74,6 +75,7 @@ export function MidiSetupModal({
   onRenameProfile,
   onDeleteProfile,
 }: MidiSetupModalProps) {
+  const midi = useMidi();
   const pairedDeviceConnected = devices.some((device) => device.id === preferences.pairedDeviceId);
   const [draftCount, setDraftCount] = useState<string | null>(null);
   const [countError, setCountError] = useState("");
@@ -196,6 +198,11 @@ export function MidiSetupModal({
               <button type="button" onClick={onScan} className="rounded-lg bg-primary px-3 py-2 text-xs font-bold text-on-primary hover:opacity-90">
                 Scan MIDI devices
               </button>
+              {midi.isNativeAndroid && (
+                <button type="button" onClick={() => void midi.scanBluetooth()} disabled={midi.isScanning} className="ml-2 rounded-lg border border-primary/40 px-3 py-2 text-xs font-bold text-primary disabled:opacity-50">
+                  Scan Bluetooth MIDI
+                </button>
+              )}
             </div>
 
             {devices.length > 0 && (

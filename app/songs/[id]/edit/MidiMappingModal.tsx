@@ -12,6 +12,7 @@ import {
 } from "./useMidiLearn";
 import MidiProfileSwitcher from "../../../components/MidiProfileSwitcher";
 import type { MidiControllerProfile, MidiProfilesDocument } from "../../../setlists/[id]/live/hooks/midiProfiles";
+import { useMidi } from "../../../context/MidiContext";
 
 interface MidiMappingModalProps {
   isOpen: boolean;
@@ -113,6 +114,7 @@ export default function MidiMappingModal(props: MidiMappingModalProps) {
     resetAllBindings, applyMcuPreset, setBeatNoteCount, setBindingMode, setBindingChannel, setRelativeEncoding,
     scanMidiDevices, pairDevice, selectProfile, createProfile, renameProfile, deleteProfile,
   } = props;
+  const midi = useMidi();
   const [unmappedModes, setUnmappedModes] = useState<Partial<Record<MidiActionId, MidiBindingMode>>>({});
   const [optionsActionId, setOptionsActionId] = useState<MidiActionId | null>(null);
 
@@ -204,6 +206,11 @@ export default function MidiMappingModal(props: MidiMappingModalProps) {
               <button type="button" onClick={scanMidiDevices} className="rounded-md bg-surface-container-high px-2.5 py-1.5 text-[10px] font-bold text-on-surface hover:bg-surface-bright">
                 Scan
               </button>
+              {midi.isNativeAndroid && (
+                <button type="button" onClick={() => void midi.scanBluetooth()} disabled={midi.isScanning} className="rounded-md border border-primary/40 px-2.5 py-1.5 text-[10px] font-bold text-primary disabled:opacity-50">
+                  Bluetooth MIDI
+                </button>
+              )}
             {devices.length > 0 && (
               <label className="min-w-0 flex-1">
                 <select

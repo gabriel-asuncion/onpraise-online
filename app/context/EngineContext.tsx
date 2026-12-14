@@ -125,7 +125,7 @@ export function EngineProvider({ children }: { children: React.ReactNode }) {
           const invite = normalizeJoinCode(new URLSearchParams(window.location.search).get("invite")) ||
             normalizeJoinCode(localStorage.getItem("onpraise_pending_invite"));
           if (invite) localStorage.setItem("onpraise_pending_invite", invite);
-          const loginUrl = new URL("/login", window.location.origin);
+          const loginUrl = new URL("/login", "https://app.local");
           if (invite) loginUrl.searchParams.set("invite", invite);
           window.location.replace(`${loginUrl.pathname}${loginUrl.search}`);
         }
@@ -205,7 +205,7 @@ export function EngineProvider({ children }: { children: React.ReactNode }) {
           window.location.pathname !== "/login" &&
           accountDecision.destination === "/onboarding") {
         const invite = normalizeJoinCode(localStorage.getItem("onpraise_pending_invite"));
-        const onboardingUrl = new URL("/onboarding", window.location.origin);
+        const onboardingUrl = new URL("/onboarding", "https://app.local");
         if (invite) onboardingUrl.searchParams.set("invite", invite);
         window.location.replace(`${onboardingUrl.pathname}${onboardingUrl.search}`);
       }
@@ -262,7 +262,7 @@ export function EngineProvider({ children }: { children: React.ReactNode }) {
           if (typeof window !== "undefined" && window.location.pathname !== "/login") {
             const invite = normalizeJoinCode(localStorage.getItem("onpraise_pending_invite"));
             const switchAccount = localStorage.getItem("onpraise_switch_account") === "1";
-            const loginUrl = new URL("/login", window.location.origin);
+            const loginUrl = new URL("/login", "https://app.local");
             if (invite) loginUrl.searchParams.set("invite", invite);
             if (switchAccount) loginUrl.searchParams.set("switch_account", "1");
             localStorage.removeItem("onpraise_switch_account");

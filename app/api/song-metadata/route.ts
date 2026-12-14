@@ -28,7 +28,7 @@ export async function POST(request: Request) {
     return NextResponse.json({ error: "Enter both a song title and artist." }, { status: 400 });
   }
 
-  const access = await requireRateLimitedUser("lyrics", 20);
+  const access = await requireRateLimitedUser(request, "lyrics", 20);
   if (!access.ok) return access.response;
 
   try {

@@ -3,6 +3,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { createClient } from "../../../../utils/supabase/client";
 import { findMidiConflicts, updateMidiBinding } from "./midiBindings";
+import { useMidi } from "../../../context/MidiContext";
+import { isMidiLoopback } from "../../../../lib/midi/loopback";
 import { buildFeedbackScene, createBeatControls, feedbackKey, getMidiOutputs, isShortcutLightActive, syncFeedbackOutputs, type FeedbackControl, type FeedbackScene } from "./midiFeedback";
 import { createMcuBeatControls, createMcuPreset, decodeMcuVpot, parsePitchBend } from "./mcuProtocol";
 import {
@@ -199,6 +201,7 @@ export function useMidiLearn(
   supabase: ReturnType<typeof createClient>,
   isSetupOpen: boolean,
 ) {
+  const sharedMidi = useMidi();
   const [bindings, setBindings] = useState<Partial<Record<MidiActionId, MidiBinding>>>(readStoredBindings);
   const [isSupported, setIsSupported] = useState(false);
   const [isConnected, setIsConnected] = useState(false);
@@ -229,7 +232,6 @@ export function useMidiLearn(
   const [outputNames, setOutputNames] = useState<string[]>([]);
   const [outputRevision, setOutputRevision] = useState(0);
   const feedbackStateRef = useRef(new Map<MidiOutputLike, FeedbackScene>());
-  const recentSentMessagesRef = useRef<Array<{ command: number; channel: number; number: number; sentAt: number }>>([]);
   const lastFeedbackArgsRef = useRef<{
     placementOpen: boolean;
     catalogOpen: boolean;
@@ -332,10 +334,12 @@ export function useMidiLearn(
   }, []);
 
   useEffect(() => {
-    const midiNavigator = navigator as MidiNavigatorLike;
-    if (typeof midiNavigator.requestMIDIAccess !== "function") return;
     let active = true;
-    let access: MidiAccessLike | null = null;
+    const access = sharedMidi.access;
+    if (!access) {
+      void sharedMidi.scan();
+      return () => { active = false; };
+    }
     queueMicrotask(() => {
       if (active) setIsSupported(true);
     });
@@ -357,6 +361,7 @@ export function useMidiLearn(
     };
     const receive = (input: MidiInputLike, data: Uint8Array) => {
       if (!active || data.length < 2) return;
+      if (isMidiLoopback(data)) return;
       const status = data[0];
       const command = status & 0xf0;
       const channel = status & 0x0f;
@@ -380,19 +385,6 @@ export function useMidiLearn(
         (profile) => profile.id === activeProfileIdRef.current,
       );
       if (!activeProfile?.pairedDeviceId || input.id !== activeProfile.pairedDeviceId) return;
-      if (type === "note" || type === "cc") {
-        const now = performance.now();
-        recentSentMessagesRef.current = recentSentMessagesRef.current.filter((entry) => now - entry.sentAt < 120);
-        const normalizedCommand = command === 0x80 ? 0x90 : command;
-        const isEcho = recentSentMessagesRef.current.some(
-          (entry) =>
-            entry.command === normalizedCommand &&
-            entry.channel === channel &&
-            entry.number === number &&
-            (command === 0x80 || value === 0 || value === 127),
-        );
-        if (isEcho) return;
-      }
       if (learningActionIdRef.current) {
         if (type === "note" && !noteOn) return;
         const actionId = learningActionIdRef.current;
@@ -546,13 +538,13 @@ export function useMidiLearn(
       console.error("Could not access Web MIDI.", error);
       setAccessError(error instanceof Error ? error.message : "MIDI permission was denied.");
     };
+    const previousStateChange = access.onstatechange;
     try {
-      void midiNavigator.requestMIDIAccess({ sysex: false }).then((result) => {
-        if (!active) return;
-        access = result;
-        result.onstatechange = refreshInputs;
+      access.onstatechange = (event) => {
+        previousStateChange?.call(access, event);
         refreshInputs();
-      }).catch(handleAccessError);
+      };
+      refreshInputs();
     } catch (error) {
       handleAccessError(error);
     }
@@ -563,13 +555,13 @@ export function useMidiLearn(
       pendingActions.clear();
       pendingMonitor.current = [];
       if (access) {
-        access.onstatechange = null;
+        access.onstatechange = previousStateChange;
         attachedInputs.forEach((input) => { input.onmidimessage = null; });
       }
       outputsRef.current = [];
       rescanRef.current = () => {};
     };
-  }, [persist]);
+  }, [persist, sharedMidi.access, sharedMidi.scan]);
 
   const startListening = useCallback((actionId: MidiActionId, mode: MidiBindingMode, index = 0) => {
     learnModeRef.current = mode;
@@ -661,7 +653,10 @@ export function useMidiLearn(
       return next;
     });
   }, [persist]);
-  const scanMidiDevices = useCallback(() => rescanRef.current(), []);
+  const scanMidiDevices = useCallback(() => {
+    void sharedMidi.scan();
+    rescanRef.current();
+  }, [sharedMidi.scan]);
   const sendFeedbackScene = useCallback((
     placementOpen: boolean, catalogOpen: boolean, beat: number | null, enabled: boolean,
   ) => {
@@ -670,28 +665,7 @@ export function useMidiLearn(
     const matchedOutputs = profile
       ? getMidiOutputs({ outputs: outputsRef.current }, profile.pairedDeviceName, profile.pairedDeviceId)
       : [];
-    const outputs = profile?.pairedDeviceId
-      ? matchedOutputs.map((output) => ({
-          ...output,
-          send: (data: number[]) => {
-            if (data.length >= 3) {
-              const cmd = data[0] & 0xf0;
-              const ch = data[0] & 0x0f;
-              const num = data[1];
-              const vel = data[2];
-              if ((cmd === 0x90 || cmd === 0x80 || cmd === 0xb0) && vel > 0) {
-                recentSentMessagesRef.current.push({
-                  command: cmd === 0x80 ? 0x90 : cmd,
-                  channel: ch,
-                  number: num,
-                  sentAt: performance.now(),
-                });
-              }
-            }
-            return output.send(data);
-          },
-        }))
-      : [];
+    const outputs = profile?.pairedDeviceId ? matchedOutputs : [];
     const shortcutControls: Array<{ control: FeedbackControl; active: boolean }> = [];
     let beatControls: Array<{ control: FeedbackControl; beat: number }> = [];
     const firstBeat = bindingsRef.current.BEAT_LIGHT_1;
@@ -861,7 +835,7 @@ export function useMidiLearn(
   return {
     isSupported, isConnected, activeDeviceName, devices, learningActionId, bindings,
     outputNames,
-    latestMessage, recentMessages, accessError, startListening, stopListening, clearBinding,
+    latestMessage, recentMessages, accessError: accessError ?? sharedMidi.error, startListening, stopListening, clearBinding,
     resetAllBindings, applyMcuPreset, setBeatNoteCount, profileDocument, activeProfileId, isProfileLoading, isProfileSaving,
     selectProfile, createProfile, renameProfile, deleteProfile, pairDevice, scanMidiDevices,
     sendFeedbackScene, outputRevision,

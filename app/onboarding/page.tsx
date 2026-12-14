@@ -77,7 +77,7 @@ function OnboardingContent() {
       localStorage.removeItem("onpraise_sim_role");
       resetAuthContext();
 
-      const loginUrl = new URL("/login", window.location.origin);
+      const loginUrl = new URL("/login", "https://app.local");
       if (invite) loginUrl.searchParams.set("invite", invite);
       loginUrl.searchParams.set("switch_account", "1");
       window.location.replace(`${loginUrl.pathname}${loginUrl.search}`);
@@ -199,7 +199,7 @@ function OnboardingContent() {
         const invite = normalizeJoinCode(urlInvite) ||
           normalizeJoinCode(localStorage.getItem("onpraise_pending_invite"));
         if (invite) localStorage.setItem("onpraise_pending_invite", invite);
-        const loginUrl = new URL("/login", window.location.origin);
+        const loginUrl = new URL("/login", "https://app.local");
         if (invite) loginUrl.searchParams.set("invite", invite);
         router.replace(`${loginUrl.pathname}${loginUrl.search}`);
         return;

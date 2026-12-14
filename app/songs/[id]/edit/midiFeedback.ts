@@ -1,9 +1,10 @@
+import { recordMidiOutput } from "../../../../lib/midi/loopback.ts";
+
 export interface FeedbackControl {
   type: "note" | "cc";
   channel: number;
   noteOrCcNumber: number;
 }
-
 export interface FeedbackOutput {
   state: string;
   name: string | null;
@@ -12,21 +13,28 @@ export interface FeedbackOutput {
 
 export type FeedbackScene = Map<string, { control: FeedbackControl; active: boolean }>;
 
-export function getMidiOutputs<T extends Pick<FeedbackOutput, "state" | "name">>(
-  access: { outputs: { values(): IterableIterator<T> } },
+export function getMidiOutputs<T extends Pick<FeedbackOutput, "state" | "name"> & { id?: string }>(
+  access: { outputs: T[] | { values(): IterableIterator<T> } },
   pairedDeviceName: string | null,
   pairedDeviceId: string | null = null,
 ): T[] {
-  if (!pairedDeviceId && !pairedDeviceName) return [];
-  const outputs = [...access.outputs.values()].filter((output) => output.state !== "disconnected");
-  if (!pairedDeviceName) return [];
+  const outputCollection = Array.isArray(access.outputs)
+    ? access.outputs
+    : access.outputs.values();
+  const outputs = [...outputCollection].filter((output) => output.state !== "disconnected");
+  if (pairedDeviceId) {
+    const exact = outputs.find((output) => output.id === pairedDeviceId);
+    if (exact) return [exact];
+  }
+  if (!pairedDeviceName) return outputs;
   const keyword = pairedDeviceName.toLowerCase()
     .replace(/midiin\d*|midiout\d*|\(in\)|\(out\)|input|output/g, "")
     .trim();
-  return outputs.filter((output) => {
+  const matched = outputs.filter((output) => {
     const name = output.name?.toLowerCase() ?? "";
     return (keyword.length > 2 && name.includes(keyword)) || name.includes("smc");
   });
+  return matched.length > 0 ? matched : outputs;
 }
 
 export function syncFeedbackOutputs<T extends FeedbackOutput>(
@@ -41,7 +49,9 @@ export function syncFeedbackOutputs<T extends FeedbackOutput>(
       for (const { control, active } of oldScene.values()) {
         if (!active) continue;
         try {
-          output.send([(control.type === "note" ? 0x90 : 0xb0) | (control.channel < 0 ? 0 : control.channel), control.noteOrCcNumber, 0]);
+          const data = [(control.type === "note" ? 0x90 : 0xb0) | (control.channel < 0 ? 0 : control.channel), control.noteOrCcNumber, 0];
+          recordMidiOutput(data);
+          output.send(data);
         } catch (error) {
           errors.push(error);
         }
@@ -59,7 +69,9 @@ export function syncFeedbackOutputs<T extends FeedbackOutput>(
       if (sent.get(key)?.active === value.active) continue;
       const { control, active } = value;
       try {
-        output.send([(control.type === "note" ? 0x90 : 0xb0) | (control.channel < 0 ? 0 : control.channel), control.noteOrCcNumber, active ? 127 : 0]);
+        const data = [(control.type === "note" ? 0x90 : 0xb0) | (control.channel < 0 ? 0 : control.channel), control.noteOrCcNumber, active ? 127 : 0];
+        recordMidiOutput(data);
+        output.send(data);
         sent.set(key, value);
       } catch (error) {
         errors.push(error);
@@ -197,9 +209,12 @@ export function syncFaderFeedbackOutputs<T extends FeedbackOutput>(
       if (sent.get(fader.key) === quantized) continue;
       try {
         if (fader.messageType === "pitchbend") {
-          output.send([0xe0 | channel, quantized & 0x7f, (quantized >> 7) & 0x7f]);
+          const data = [0xe0 | channel, quantized & 0x7f, (quantized >> 7) & 0x7f];
+          output.send(data);
         } else {
-          output.send([0xb0 | channel, fader.number & 0x7f, quantized]);
+          const data = [0xb0 | channel, fader.number & 0x7f, quantized];
+          recordMidiOutput(data);
+          output.send(data);
         }
         sent.set(fader.key, quantized);
       } catch (error) {

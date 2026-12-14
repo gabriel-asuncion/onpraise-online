@@ -1,6 +1,8 @@
 "use client";
 
 import { createContext, useCallback, useContext, useEffect, useState } from "react";
+import { Network } from "@capacitor/network";
+import { isNativeApp } from "../../lib/native-platform";
 
 interface NetworkContextValue {
   isOnline: boolean;
@@ -23,11 +25,35 @@ export function NetworkProvider({ children }: { children: React.ReactNode }) {
   const reportConnectionRestored = useCallback(() => setIsOnline(navigator.onLine), []);
 
   useEffect(() => {
-    const update = () => { setIsOnline(navigator.onLine); setIsNetworkReady(true); };
+    let disposed = false;
+    let removeNativeListener: (() => void) | undefined;
+    const update = () => {
+      if (isNativeApp()) {
+        void Network.getStatus().then((status) => {
+          if (!disposed) {
+            setIsOnline(status.connected);
+            setIsNetworkReady(true);
+          }
+        });
+        return;
+      }
+      setIsOnline(navigator.onLine);
+      setIsNetworkReady(true);
+    };
     update();
+    if (isNativeApp()) {
+      void Network.addListener("networkStatusChange", (status) => {
+        if (!disposed) {
+          setIsOnline(status.connected);
+          setIsNetworkReady(true);
+        }
+      }).then((handle) => { removeNativeListener = () => void handle.remove(); });
+    }
     window.addEventListener("online", update);
     window.addEventListener("offline", update);
     return () => {
+      disposed = true;
+      removeNativeListener?.();
       window.removeEventListener("online", update);
       window.removeEventListener("offline", update);
     };

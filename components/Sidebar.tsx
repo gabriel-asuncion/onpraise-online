@@ -14,6 +14,7 @@ import "react-day-picker/dist/style.css";
 import { format, eachDayOfInterval } from "date-fns";
 import { QRCodeSVG } from "qrcode.react";
 import { createInvitationUrl } from "../lib/invitations";
+import { getPublicWebOrigin, toAppPath } from "../lib/app-url";
 import {
   SERVICE_POSITIONS,
   formatCooldownDuration,
@@ -241,7 +242,7 @@ export default function Sidebar({ isNavVisible }: { isNavVisible: boolean }) {
   const handleSetlistClick = (e: React.MouseEvent) => {
     e.preventDefault();
     if (assignedSetlists.length === 1) {
-      router.push(`/setlists/${assignedSetlists[0].setlistId}/live`);
+      router.push(toAppPath(`/setlists/${assignedSetlists[0].setlistId}/live`));
     } else {
       setIsSetlistDrawerOpen(true);
     }
@@ -287,7 +288,7 @@ export default function Sidebar({ isNavVisible }: { isNavVisible: boolean }) {
           .maybeSingle();
         if (error) throw error;
 
-        const inviteUrl = createInvitationUrl(window.location.origin, data?.join_code);
+        const inviteUrl = createInvitationUrl(getPublicWebOrigin(), data?.join_code);
         if (!inviteUrl) {
           if (active) setTeamInviteResult({
             teamId,
@@ -637,14 +638,14 @@ export default function Sidebar({ isNavVisible }: { isNavVisible: boolean }) {
                   {/* ✅ SURGICAL FIX: Square Action Buttons Overlay with Smaller Icons */}
                   <div className="absolute right-4 bottom-4 flex items-center gap-2 z-10">
                     <button 
-                      onClick={() => { setIsSetlistDrawerOpen(false); router.push(`/setlists/${sl.setlistId}/live`); }} 
+                      onClick={() => { setIsSetlistDrawerOpen(false); router.push(toAppPath(`/setlists/${sl.setlistId}/live`)); }}
                       className="w-9 h-9 rounded-lg bg-surface-container-highest border border-outline-variant/40 flex flex-col items-center justify-center text-primary hover:bg-primary hover:text-on-primary hover:border-primary transition-all active:scale-95 shadow-sm cursor-pointer"
                       title="View Setlist"
                     >
                       <span className="material-symbols-outlined" style={{ fontSize: '16px' }}>queue_music</span>
                     </button>
                     <button 
-                      onClick={() => { setIsSetlistDrawerOpen(false); router.push(`/events/${sl.eventId}`); }} 
+                      onClick={() => { setIsSetlistDrawerOpen(false); router.push(toAppPath(`/events/${sl.eventId}`)); }}
                       className="w-9 h-9 rounded-lg bg-surface-container-highest border border-outline-variant/40 flex flex-col items-center justify-center text-secondary hover:bg-secondary hover:text-on-secondary hover:border-secondary transition-all active:scale-95 shadow-sm cursor-pointer"
                       title="View Event Cockpit"
                     >

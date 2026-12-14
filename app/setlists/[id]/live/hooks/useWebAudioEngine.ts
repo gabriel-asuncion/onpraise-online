@@ -1,4 +1,5 @@
 import { normalizeSectionNameToAudioFile } from "../utils/setlist-helpers";
+import { useEffect } from "react";
 
 // Bypasses React state completely for zero-latency hardware access
 let globalAudioContext: AudioContext | null = null;
@@ -152,6 +153,15 @@ export const cancelFutureAudio = () => {
 };
 
 export function useWebAudioEngine() {
+  useEffect(() => {
+    const resume = () => {
+      initAudioContext();
+      void globalAudioContext?.resume();
+    };
+    window.addEventListener("onpraise:native-resume", resume);
+    return () => window.removeEventListener("onpraise:native-resume", resume);
+  }, []);
+
   return { 
     initAudioContext, 
     fetchAndDecodeAudio, 

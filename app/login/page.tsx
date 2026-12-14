@@ -11,6 +11,8 @@ import LoginLoading from './loading';
 import { getOfflineAuthSnapshot, isNetworkFailure } from '../../lib/offline-auth';
 import { useOnlineStatus } from '../context/NetworkContext';
 import PwaInstallPrompt from '../../components/PwaInstallPrompt';
+import { getOAuthCallbackUrl } from '../../lib/app-url';
+import { isNativeApp } from '../../lib/native-platform';
 
 // ✅ SURGICAL FIX: Force the Lottie Player to only load on the client side (browser)
 const Player = dynamic(
@@ -213,18 +215,19 @@ export default function LoginPage() {
     }
     if (activeInvite) localStorage.setItem("onpraise_pending_invite", activeInvite);
 
-    const callbackUrl = new URL("/auth/callback", window.location.origin);
-    if (activeInvite) callbackUrl.searchParams.set("invite", activeInvite);
+    const callbackUrl = getOAuthCallbackUrl(activeInvite);
 
     try {
-      const { error } = await supabase.auth.signInWithOAuth({
+      const { data, error } = await supabase.auth.signInWithOAuth({
         provider: 'google',
         options: {
-          redirectTo: callbackUrl.toString(),
+          redirectTo: callbackUrl,
+          skipBrowserRedirect: isNativeApp(),
           ...(isAccountSwitch ? { queryParams: { prompt: "select_account" } } : {}),
         },
       });
       if (error) throw error;
+      if (isNativeApp() && data.url) window.location.assign(data.url);
     } catch (error) {
       console.error("Google sign-in could not be started.", error);
       setAuthRoutingError("Google sign-in could not be started. Please try again.");

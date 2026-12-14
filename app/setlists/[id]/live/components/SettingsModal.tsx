@@ -5,10 +5,11 @@ import { useOnlineStatus } from "../../../../context/NetworkContext";
 
 // ✅ Import the Mixer Component
 import { VolumeMixerModal } from "./VolumeMixerModal";
-import { MidiSetupModal, MidiSetupModalProps } from "./MidiSetupModal";
+import { UnifiedMidiSettingsModal, type UnifiedMidiLiveProps } from "../../../../../components/midi/UnifiedMidiSettingsModal";
 import type { useMultitrackEngine } from "../../../../../hooks/useMultitrackEngine";
 import type { ControlActionId, MidiControlMapping } from "../hooks/useKeyboardMidiControls";
 import type { StoredAudioStem } from "../../../../../lib/offline-audio";
+import { toAppPath } from "../../../../../lib/app-url";
 
 interface LivePresenceUser {
   id: string;
@@ -79,7 +80,7 @@ interface SettingsModalProps {
   setMixerSolos: React.Dispatch<React.SetStateAction<{ click: boolean; guide: boolean; yt: boolean }>>;
   onToggleMixerMute?: (channel: "click" | "guide" | "yt") => void;
   onToggleMixerSolo?: (channel: "click" | "guide" | "yt") => void;
-  midiSetup: Omit<MidiSetupModalProps, "onClose"> & { setSetupOpen: (open: boolean) => void };
+  midiSetup: Omit<UnifiedMidiLiveProps, "onClose"> & { setSetupOpen: (open: boolean) => void };
   isClickGuideHardPannedRight: boolean;
   setIsClickGuideHardPannedRight: (val: boolean) => void;
   onNoStemsFallbackToYoutube?: () => void;
@@ -623,7 +624,7 @@ export function SettingsModal(props: SettingsModalProps) {
             <div className="bg-surface-container border border-outline-variant/20 rounded-xl overflow-hidden shadow-sm divide-y divide-outline-variant/10">
               
               {canEditSong && activeSong && (
-                <button type="button" disabled={isOnline && isPlayingFlow} aria-disabled={!isOnline || isPlayingFlow} onClick={() => { if (!isOnline) { openNoConnectionModal("Editing an arrangement"); return; } triggerClose(); router.push(`/songs/${activeSong.id}/edit`); }} className={`w-full py-4 px-4 flex justify-between items-center hover:bg-surface-container-high transition-colors disabled:opacity-40 cursor-pointer ${!isOnline ? "opacity-50 cursor-not-allowed" : ""}`}>
+                <button type="button" disabled={isOnline && isPlayingFlow} aria-disabled={!isOnline || isPlayingFlow} onClick={() => { if (!isOnline) { openNoConnectionModal("Editing an arrangement"); return; } triggerClose(); router.push(toAppPath(`/songs/${activeSong.id}/edit`)); }} className={`w-full py-4 px-4 flex justify-between items-center hover:bg-surface-container-high transition-colors disabled:opacity-40 cursor-pointer ${!isOnline ? "opacity-50 cursor-not-allowed" : ""}`}>
                   <div className="flex items-center gap-3">
                     <span className="material-symbols-outlined text-[20px] text-primary">edit_document</span>
                     <span className="text-[13px] font-bold text-on-surface">Edit Song</span>
@@ -707,7 +708,8 @@ export function SettingsModal(props: SettingsModalProps) {
         setMetronomeSoundType={setMetronomeSoundType}
       />
       {isMidiSetupOpen && props.midiSetup && (
-        <MidiSetupModal
+        <UnifiedMidiSettingsModal
+          mode="live"
           {...props.midiSetup}
           audioSource={draft.audioSource}
           onApplySmcStemPreset={props.onApplySmcStemPreset}

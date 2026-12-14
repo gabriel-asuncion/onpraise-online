@@ -19,6 +19,8 @@ function fakeContext() {
     createAnalyser() {
       return { ...makeNode(), fftSize: 0, frequencyBinCount: 128, getByteFrequencyData(data) { data.fill(128); } };
     },
+    createChannelSplitter() { return makeNode(); },
+    createChannelMerger() { return makeNode(); },
     createBiquadFilter() {
       return { ...makeNode(), type: "lowpass", frequency: { value: 1000 }, Q: { value: 1 }, gain: { value: 0 } };
     },
@@ -59,10 +61,10 @@ test("stem mute and solo route through independent gains", () => {
   ]);
   engine.play();
   engine.setStemMix("a", { solo: true });
-  assert.equal(gains[1].gain.value, 0.8);
-  assert.equal(gains[2].gain.value, 0);
+  assert.equal(gains[3].gain.value, 0.8);
+  assert.equal(gains[4].gain.value, 0);
   engine.setStemMix("a", { muted: true });
-  assert.equal(gains[1].gain.value, 0);
+  assert.equal(gains[3].gain.value, 0);
   const actualBands = engine.getFrequencyBands();
   assert.equal(actualBands.length, 8);
   actualBands.forEach((value) => {
@@ -79,8 +81,8 @@ test("indexed stem faders target the currently loaded stem order", () => {
   ]);
   engine.play();
   assert.equal(engine.setStemVolumeAtIndex(1, 0.25), true);
-  assert.equal(gains[1].gain.value, 1);
-  assert.equal(gains[2].gain.value, 0.25);
+  assert.equal(gains[3].gain.value, 1);
+  assert.equal(gains[4].gain.value, 0.25);
   assert.equal(engine.setStemVolumeAtIndex(5, 0.5), false);
   assert.throws(() => engine.setStemVolumeAtIndex(-1, 0.5), /Invalid/);
   assert.throws(() => engine.setStemVolumeAtIndex(0, NaN), /Invalid/);

@@ -1,7 +1,6 @@
 import { NextResponse } from "next/server";
 import { extractYouTubeVideoId, getCanonicalYouTubeUrl } from "../../../../lib/youtube-import";
 import { requireRateLimitedUser } from "../../../../lib/server/api-access";
-import { createClient } from "../../../../utils/supabase/server";
 
 interface DuplicateLookupResult {
   duplicate_found: boolean;
@@ -38,11 +37,11 @@ export async function POST(request: Request) {
     return NextResponse.json({ error: "Enter a valid YouTube video URL." }, { status: 400 });
   }
 
-  const access = await requireRateLimitedUser("youtube-search", 20);
+  const access = await requireRateLimitedUser(request, "youtube-search", 20);
   if (!access.ok) return access.response;
 
   try {
-    const supabase = await createClient();
+    const supabase = access.supabase;
     const bodyExcludeSongId = typeof body.excludeSongId === "string" ? body.excludeSongId : null;
     if (bodyExcludeSongId && !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(bodyExcludeSongId)) {
       return NextResponse.json({ error: "The excluded song ID is invalid." }, { status: 400 });

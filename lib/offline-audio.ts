@@ -1,5 +1,7 @@
 import { captureOfflineGeneration, getSongIndex, isCurrentOfflineGeneration, openOfflineDatabase } from "./offline-db.ts";
 import { createZipFromFiles, extractAudioFilesFromZip, isInstrumentalAudioFile, isZipFile } from "./zip-audio.ts";
+import { isNativeApp } from "./native-platform.ts";
+import { listNativeStemSongIds, readNativeStems, removeNativeStem, saveNativeStem } from "./native-stems.ts";
 
 export type StemRole = "track" | "drums" | "bass" | "keys" | "guitars" | "vocals" | "guide" | "other";
 
@@ -616,6 +618,7 @@ export async function resolveSongAudioStems(
 }
 
 export async function getSongAudioStems(ownerId: string, songId: string): Promise<StoredAudioStem[]> {
+  if (isNativeApp()) return readNativeStems(ownerId, songId);
   const generation = assertOwner(ownerId);
   const stems = await operation<StoredAudioStem[]>("song_audio_stems", "readonly", (store) =>
     store.index("owner_song").getAll([ownerId, songId]));
@@ -625,6 +628,7 @@ export async function getSongAudioStems(ownerId: string, songId: string): Promis
 
 export async function getAllSongIdsWithStems(ownerId: string): Promise<string[]> {
   if (!ownerId) return [];
+  if (isNativeApp()) return listNativeStemSongIds(ownerId);
   const generation = assertOwner(ownerId);
   const allStems = await operation<StoredAudioStem[]>("song_audio_stems", "readonly", (store) => store.getAll());
   if (!isCurrentOfflineGeneration(generation)) return [];
@@ -641,11 +645,19 @@ export async function saveSongAudioStem(stem: StoredAudioStem, generation = asse
   if (stem.ownerId !== generation.ownerId || stem.key !== `${stem.ownerId}:${stem.songId}:${stem.stemId}`) {
     throw new Error("Invalid audio stem owner or key.");
   }
+  if (isNativeApp()) {
+    await saveNativeStem(stem);
+    return;
+  }
   const result = await operation("song_audio_stems", "readwrite", (store) => store.put(stem), generation);
   if (result === undefined) throw new Error("The account changed while saving audio.");
 }
 
 export async function removeSongAudioStem(ownerId: string, songId: string, stemId: string): Promise<void> {
   const generation = assertOwner(ownerId);
+  if (isNativeApp()) {
+    await removeNativeStem(`${ownerId}:${songId}:${stemId}`);
+    return;
+  }
   await operation("song_audio_stems", "readwrite", (store) => store.delete(`${ownerId}:${songId}:${stemId}`), generation);
 }

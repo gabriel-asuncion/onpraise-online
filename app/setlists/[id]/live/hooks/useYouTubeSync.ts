@@ -1,5 +1,6 @@
 import { useState, useEffect, useRef, type MutableRefObject } from "react";
 import type { SongRecord } from "../types/setlist";
+import { getPublicEmbedOrigin } from "../../../../../lib/app-url";
 
 interface UseYouTubeSyncProps {
   activeSong: SongRecord | null;
@@ -223,7 +224,13 @@ export function useYouTubeSync({
           height: "360",
           width: "640",
           videoId,
-          playerVars: { playsinline: 1, controls: 0, disablekb: 1, rel: 0 },
+          playerVars: {
+            playsinline: 1,
+            controls: 0,
+            disablekb: 1,
+            rel: 0,
+            origin: getPublicEmbedOrigin(),
+          },
           events: {
             onReady: (event: { target: YouTubePlayer }) => {
               const entry = playerPoolRef.current.get(videoId);

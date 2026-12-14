@@ -38,6 +38,16 @@ Create a .env.local file in the root directory and add your Supabase credentials
 ```bash
 NEXT_PUBLIC_SUPABASE_URL=your_supabase_project_url
 NEXT_PUBLIC_SUPABASE_ANON_KEY=your_supabase_anon_key
+
+# Vercel origin used by the installed Android app for API calls and public links
+NEXT_PUBLIC_API_BASE_URL=https://onpraise.online
+NEXT_PUBLIC_WEB_APP_URL=https://onpraise.online
+
+# Native OAuth callback registered in android/app/src/main/AndroidManifest.xml
+NEXT_PUBLIC_NATIVE_OAUTH_REDIRECT_URL=onpraise://auth-callback
+
+# Optional self-hosted OTA manifest
+NEXT_PUBLIC_OTA_MANIFEST_URL=https://onpraise.online/ota/manifest.json
 ```
 
 ### 3. Database Setup (Supabase)
@@ -88,6 +98,40 @@ revocation cannot be verified until connectivity returns. Test the exact songs, 
 hardware on the performance device before going on stage. Offline setlist playback is local to
 that device; live synchronization and YouTube require a connection. After a disconnection, reload
 the live page when online to rejoin live synchronization.
+
+### Capacitor Android
+
+The repository contains a Capacitor 8 Android target at `android/`. It targets Android 7.0+
+(`minSdkVersion 24`) while compiling and targeting Android 16 (`36`).
+
+```bash
+npm run build:capacitor
+npm run cap:sync
+npm run android:open
+```
+
+`CAPACITOR_BUILD=1` emits the static `out/` bundle and excludes server-only Next.js route
+handlers. Native `/api/*` requests use `NEXT_PUBLIC_API_BASE_URL` and forward the active
+Supabase access token. The Vercel deployment keeps the normal `npm run build` server output.
+
+### Self-hosted OTA updates
+
+Configure `NEXT_PUBLIC_OTA_MANIFEST_URL` to a public JSON document with this shape:
+
+```json
+{
+  "version": "1.4.2",
+  "minNativeVersion": "1.0.0",
+  "bundleUrl": "https://cdn.example.com/onpraise/1.4.2.zip",
+  "apkUrl": "https://cdn.example.com/onpraise/worship-matrix.apk",
+  "changelog": ["Bluetooth MIDI improvements", "Faster offline stem loading"]
+}
+```
+
+The bundle zip must contain the exported web files with `index.html` at its root. OTA bundles
+are downloaded silently and only prompted for application when live playback has stopped or the
+user is on the dashboard. `notifyAppReady()` is called after hydration, enabling Capgo's
+automatic rollback if a new bundle cannot boot.
 
 ### Live and solo MIDI EQ
 

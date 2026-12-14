@@ -12,6 +12,8 @@ import { captureOfflineGeneration, getOfflineSongs, getSongIndex, saveSongIndex 
 import { getAllSongIdsWithStems } from "../../lib/offline-audio";
 import { useOnlineStatus } from "../context/NetworkContext";
 import SongContentTypeBadge from "../../components/SongContentTypeBadge";
+import { apiFetch } from "../../lib/api-url";
+import { toAppPath } from "../../lib/app-url";
 
 import { getSongContentType } from "../setlists/[id]/live/utils/setlist-helpers";
 import {
@@ -359,15 +361,15 @@ export default function SongsListPage() {
     if (!isOnline && !offlineSongIds.includes(id)) {
       openNoConnectionModal("This song");
     } else if (!isOnline) {
-      window.location.assign(`/songs/${encodeURIComponent(id)}`);
+      window.location.assign(toAppPath(`/songs/${encodeURIComponent(id)}`));
     } else {
-      router.push(`/songs/${id}`);
+      router.push(toAppPath(`/songs/${id}`));
     }
   };
 
   const editSong = (id: string) => {
     if (!isOnline) openNoConnectionModal("Editing an arrangement");
-    else router.push(`/songs/${id}/edit`);
+    else router.push(toAppPath(`/songs/${id}/edit`));
   };
 
   const handleToggleBookmark = async (e: React.MouseEvent, songId: string) => {
@@ -400,7 +402,7 @@ export default function SongsListPage() {
     setIsYtDropdownOpen(true);
     
     try {
-      const res = await fetch(`/api/youtube/search?q=${encodeURIComponent(ytSearchQuery)}`);
+      const res = await apiFetch(`/api/youtube/search?q=${encodeURIComponent(ytSearchQuery)}`);
       const data = await res.json();
       
       console.log("YouTube API Debug Response:", data); // Check your console to see what your local API is outputting
@@ -435,7 +437,7 @@ export default function SongsListPage() {
     setYtError("");
     setDuplicateSong(null);
     try {
-      const response = await fetch("/api/song-import/inspect", {
+      const response = await apiFetch("/api/song-import/inspect", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ url: ytUrlInput }),
@@ -506,7 +508,7 @@ export default function SongsListPage() {
       discover_metadata: "1",
     });
     setIsAddModalOpen(false);
-    router.push(`/songs/new/edit?${params.toString()}`);
+    router.push(toAppPath(`/songs/new/edit?${params.toString()}`));
   };
 
   const handleSearchInputChange = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -1293,7 +1295,7 @@ export default function SongsListPage() {
                           type="button"
                           onClick={() => {
                             closeSongImport();
-                            router.push(`/songs/${duplicateSong.id}`);
+                            router.push(toAppPath(`/songs/${duplicateSong.id}`));
                           }}
                           className="mt-2 text-xs font-bold text-secondary underline"
                         >

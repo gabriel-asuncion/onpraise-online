@@ -1,13 +1,19 @@
 import { EngineProvider } from "./context/EngineContext";
 import { NetworkProvider } from "./context/NetworkContext";
+import { MidiProvider } from "./context/MidiContext";
+import CapacitorBootstrap from "../components/CapacitorBootstrap";
 import ClientLayoutWrapper from "../components/ClientLayoutWrapper"; 
 import { SetlistInviteProvider } from "../components/SetlistInviteProvider";
 import "./globals.css";
+import "@fontsource-variable/inter/index.css";
+import "@fontsource/nothing-you-could-do/400.css";
 import "material-symbols/outlined.css";
 import type { Metadata, Viewport } from "next";
 import Script from 'next/script';
 import { Analytics } from "@vercel/analytics/next";
 import { SpeedInsights } from "@vercel/speed-insights/next";
+
+const isCapacitorBuild = process.env.CAPACITOR_BUILD === "1";
 
 export const metadata: Metadata = {
   title: "Worship Matrix",
@@ -29,8 +35,6 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
   return (
     <html lang="en" className="dark" suppressHydrationWarning>
       <head>
-        <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800;900&display=swap" rel="stylesheet" />
-
         <Script
           id="pwa-install-prompt-capture"
           strategy="beforeInteractive"
@@ -77,29 +81,34 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
         className="bg-surface text-on-surface font-sans h-[100dvh] w-screen overflow-x-hidden overflow-y-auto flex flex-col antialiased select-none"
         suppressHydrationWarning
       >
-        <Script 
-          id="service-worker-register"
-          strategy="afterInteractive"
-          dangerouslySetInnerHTML={{
-            __html: `
-              if ('serviceWorker' in navigator) {
-                navigator.serviceWorker.register('/sw.js', { updateViaCache: 'none' }).catch(function(error) {
-                  console.error('PWA service worker registration failed:', error);
-                });
-              }
-            `
-          }} 
-        />
+        {!isCapacitorBuild && (
+          <Script
+            id="service-worker-register"
+            strategy="afterInteractive"
+            dangerouslySetInnerHTML={{
+              __html: `
+                if ('serviceWorker' in navigator) {
+                  navigator.serviceWorker.register('/sw.js', { updateViaCache: 'none' }).catch(function(error) {
+                    console.error('PWA service worker registration failed:', error);
+                  });
+                }
+              `
+            }}
+          />
+        )}
 
         <NetworkProvider>
         <EngineProvider>
+          <MidiProvider>
+            <CapacitorBootstrap />
           <SetlistInviteProvider>
             <ClientLayoutWrapper>
               {children}
-              <SpeedInsights />
-              <Analytics />
+              {!isCapacitorBuild && <SpeedInsights />}
+              {!isCapacitorBuild && <Analytics />}
             </ClientLayoutWrapper>
           </SetlistInviteProvider>
+          </MidiProvider>
         </EngineProvider>
         </NetworkProvider>
       </body>

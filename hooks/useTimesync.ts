@@ -1,6 +1,7 @@
 "use client";
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { estimateClockOffset } from '../lib/timesync';
+import { apiFetch } from '../lib/api-url';
 
 export function useTimesync() {
   const [isSynced, setIsSynced] = useState(false);
@@ -25,7 +26,7 @@ export function useTimesync() {
       try {
         const t0 = performance.now();
 
-        const res = await fetch('/api/timesync', {
+        const res = await apiFetch('/api/timesync', {
           cache: 'no-store',
           signal: controller.signal
         });
@@ -107,12 +108,14 @@ export function useTimesync() {
     const handleVisibility = () => {
       if (document.visibilityState === "visible") void syncClock(true);
     };
+    const handleNativeResume = () => { void syncClock(true); };
 
     void syncClock();
     const interval = window.setInterval(() => { void syncClock(); }, 10000);
     window.addEventListener("online", handleConnectionReturn);
     window.addEventListener("focus", handleConnectionReturn);
     document.addEventListener("visibilitychange", handleVisibility);
+    window.addEventListener("onpraise:native-resume", handleNativeResume);
 
     return () => {
       isActive = false;
@@ -120,6 +123,7 @@ export function useTimesync() {
       window.removeEventListener("online", handleConnectionReturn);
       window.removeEventListener("focus", handleConnectionReturn);
       document.removeEventListener("visibilitychange", handleVisibility);
+      window.removeEventListener("onpraise:native-resume", handleNativeResume);
       resyncRef.current = async () => {};
     };
   }, []);

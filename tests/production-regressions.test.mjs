@@ -14,6 +14,7 @@ import { getPageProfileId, parseMidiProfiles, removePageProfileSelections, selec
 import { adjustLocalClickOffset, formatLocalClickOffset, getMidiFaderValue, getOffsetMidiBeat, isMidiActionAllowedInEq, matchesPairedMidiMapping, shouldTriggerMidiButton } from "../app/setlists/[id]/live/hooks/midiInput.ts";
 import { transposeDisplayKey } from "../app/setlists/[id]/live/utils/music-math.ts";
 import { getMetronomePulse, getMetronomeStep, getMissedClickSteps, isClickVolumeMuted } from "../lib/metronome.ts";
+import { isMidiLoopback, recordMidiOutput } from "../lib/midi/loopback.ts";
 import { estimateClockOffset, shouldHardAlignClock } from "../lib/timesync.ts";
 import {
   getAccountLandingPath,
@@ -42,6 +43,13 @@ test("MIDI faders preserve 14-bit pitch-bend precision", () => {
   assert.equal(getMidiFaderValue("cc", new Uint8Array([0xb0, 7, 127])), 1);
   assert.equal(getMidiFaderValue("note", new Uint8Array([0x90, 7, 127])), 1);
   assert.equal(getMidiFaderValue("unknown", new Uint8Array([0x90, 7, 127])), null);
+});
+
+test("shared MIDI loopback guard recognizes echoed output without blocking ordinary values", () => {
+  recordMidiOutput([0x9f, 123, 127]);
+  assert.equal(isMidiLoopback(new Uint8Array([0x9f, 123, 127])), true);
+  assert.equal(isMidiLoopback(new Uint8Array([0x9f, 123, 64])), false);
+  assert.equal(isMidiLoopback(new Uint8Array([0x9f, 122, 127])), false);
 });
 
 test("frequency scene maps eight independent four-high bars to the SMC matrix", () => {

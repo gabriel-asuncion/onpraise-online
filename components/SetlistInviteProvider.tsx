@@ -4,6 +4,7 @@ import React, { createContext, useCallback, useContext, useEffect, useMemo, useR
 import { usePathname, useRouter } from "next/navigation";
 import { createClient } from "../utils/supabase/client";
 import { useEngine } from "../app/context/EngineContext";
+import { toAppPath } from "../lib/app-url";
 
 type TeamPresenceUser = {
   userId: string;
@@ -222,7 +223,7 @@ export function SetlistInviteProvider({ children }: { children: React.ReactNode 
         event: "setlist_invite_response",
         payload: { senderId: incomingInvite.senderId, recipientId: incomingInvite.recipientId, decision },
       });
-      const targetUrl = `/setlists/${encodeURIComponent(incomingInvite.setlistId)}/live`;
+      const targetUrl = toAppPath(`/setlists/${encodeURIComponent(incomingInvite.setlistId)}/live`);
       setIncomingInvite(null);
       router.push(targetUrl);
       return;

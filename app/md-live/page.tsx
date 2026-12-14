@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import { createClient } from "../../utils/supabase/client";
 import { useEngine } from "../context/EngineContext";
 import PageSkeleton from "../../components/PageSkeleton";
+import { toAppPath } from "../../lib/app-url";
 
 interface MDProject {
   id: string;
@@ -168,7 +169,7 @@ export default function MDLiveDashboard() {
       .single();
 
     if (!error && data) {
-      router.push(`/md-live/${data.id}`);
+      router.push(toAppPath(`/md-live/${data.id}`));
     } else {
       setIsCreating(false);
     }
@@ -293,7 +294,7 @@ export default function MDLiveDashboard() {
             return (
               <div 
                 key={proj.id} 
-                onClick={() => router.push(`/md-live/${proj.id}`)}
+                onClick={() => router.push(toAppPath(`/md-live/${proj.id}`))}
                 className="rounded-2xl bg-[#141414] border border-white/5 hover:border-white/10 transition-colors cursor-pointer group flex flex-col p-4 shadow-[0_4px_12px_rgba(0,0,0,0.2)]"
               >
                 <div className="flex items-center justify-between mb-4">

@@ -119,7 +119,7 @@ export async function GET(request: Request) {
     return NextResponse.json({ error: "A valid Genius song URL is required." }, { status: 400 });
   }
 
-  const access = await requireRateLimitedUser("lyrics", 20);
+  const access = await requireRateLimitedUser(request, "lyrics", 20);
   if (!access.ok) return access.response;
 
   try {
