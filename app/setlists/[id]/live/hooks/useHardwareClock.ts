@@ -9,6 +9,7 @@ import {
   getTimelineMeter,
   getYoutubeTimeForTimeline
 } from "../utils/timeline";
+import { shouldCorrectYoutubeDrift, type YoutubeDriftState } from "../utils/youtube-drift";
 
 export interface HardwareClockConfig {
   isPlayingFlow: boolean;
@@ -147,7 +148,11 @@ export function useHardwareClock(config: HardwareClockConfig) {
     let lastCalloutResetSignature = "";
     let announcedCueKey = "";
     let lastHeartbeatTime = 0;
-    let lastYoutubeResyncTime = 0;
+    const youtubeDriftState: YoutubeDriftState = {
+      startedAt: 0,
+      direction: 0,
+      lastSeekAt: 0,
+    };
     const clockExecutionTick = () => {
       if (!isActive) return;
       const c = configRef.current;
@@ -249,16 +254,20 @@ export function useHardwareClock(config: HardwareClockConfig) {
 
       if (c.isYtBackingTrackStartRef.current && !c.isYtBufferingRef?.current) {
         const ytTimeSecs = c.getYoutubeTime?.() ?? null;
-        if (ytTimeSecs !== null && c.seekYoutubeTo && globalNow - lastYoutubeResyncTime >= 750) {
+        if (ytTimeSecs !== null && c.seekYoutubeTo && globalNow - youtubeDriftState.lastSeekAt >= 750) {
           const expectedYoutubeTime = getYoutubeTimeForTimeline(
             sectionStartBeat,
             elapsedMs,
             song.tempo,
             c.getMediaSyncOffsetMs?.() ?? song.youtube_sync_offset_ms ?? 0
           );
-          if (Math.abs(ytTimeSecs - expectedYoutubeTime) > 0.15) {
+          if (shouldCorrectYoutubeDrift(
+            youtubeDriftState,
+            ytTimeSecs,
+            expectedYoutubeTime,
+            globalNow,
+          )) {
             c.seekYoutubeTo(Math.max(0, expectedYoutubeTime));
-            lastYoutubeResyncTime = globalNow;
           }
         }
       }

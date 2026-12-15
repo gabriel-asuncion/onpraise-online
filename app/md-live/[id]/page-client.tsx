@@ -680,7 +680,7 @@ export default function MDLiveStudioPage() {
         setDriveStatus(
           folderState === "ready"
             ? `Extracting stems & saving ZIP to "${folderName || "linked folder"}"...`
-            : "Extracting stems & saving ZIP to Downloads...",
+            : "Extracting stems & saving them to app data...",
         );
         setDriveProgress({ loadedBytes: downloaded.size, totalBytes: downloaded.size, percent: 100 });
         const extracted = await extractAudioFilesFromZip(downloaded);
@@ -693,7 +693,7 @@ export default function MDLiveStudioPage() {
         setStemsStatus(
           savedTarget === "linked-folder"
             ? `Saved "${file.name}" to linked folder "${folderName || "Stems"}".`
-            : `Saved "${file.name}" to Downloads.`,
+            : `Saved "${file.name}" to private app data.`,
         );
         await ingestAudioFilesForTrack(extracted);
       } else {

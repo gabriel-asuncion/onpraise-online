@@ -23,8 +23,12 @@ import { getStemSlot, groupStemSlots, type StemSlot } from "../../../../../lib/s
 import type { MultitrackEngine } from "../../../../../lib/multitrack-engine";
 import { STEM_MIDI_ACTION_GROUPS } from "../hooks/midiProfiles";
 import type { ControlActionId, MidiControlMapping } from "../hooks/useKeyboardMidiControls";
+import { setClickGuideLeftOnly, useClickGuideLeftOnly } from "../../../../../lib/click-guide-pan";
+import { isNativeApp } from "../../../../../lib/native-platform";
+import { listNativeStemArchives, removeNativeArchive, type NativeStemArchive, type NativeStemMetadata } from "../../../../../lib/native-stems";
 
 interface VolumeMixerModalProps {
+  loadedStems?: StoredAudioStem[];
   audioSource?: "youtube" | "local";
   multitrack?: ReturnType<typeof useMultitrackEngine>;
   songId?: string;
@@ -196,8 +200,9 @@ export function VolumeMixerModal({
   isClickGuideHardPannedRight, setIsClickGuideHardPannedRight,
   metronomeSoundType, setMetronomeSoundType, audioSource = "youtube", multitrack,
   songId, songTitle, userId, midiBindings, learningActionId, onStartMidiLearn,
-  onClearMidiBinding, onApplySmcStemPreset, onStemsChanged, onNoStemsFallbackToYoutube, isStemsLoading = false, midiError,
+  loadedStems, onClearMidiBinding, onApplySmcStemPreset, onStemsChanged, onNoStemsFallbackToYoutube, isStemsLoading = false, midiError,
 }: VolumeMixerModalProps) {
+  const clickGuideLeftOnly = useClickGuideLeftOnly();
   const [stems, setStems] = useState<StoredAudioStem[]>([]);
   const [mixes, setMixes] = useState<ReturnType<MultitrackEngine["getStemMixes"]>>([]);
   const [busy, setBusy] = useState(false);
@@ -213,6 +218,14 @@ export function VolumeMixerModal({
   const [stemLeftEnabled, setStemLeftEnabled] = useState(true);
   const [stemRightEnabled, setStemRightEnabled] = useState(true);
   const [isDriveOpen, setIsDriveOpen] = useState(false);
+  const [isDeviceStemsOpen, setIsDeviceStemsOpen] = useState(false);
+  const [deviceStems, setDeviceStems] = useState<{ archives: NativeStemArchive[]; loose: NativeStemMetadata[] }>({ archives: [], loose: [] });
+  const [openDeviceFolders, setOpenDeviceFolders] = useState<Set<string>>(new Set());
+  const refreshDeviceStems = () => {
+    if (!userId) return Promise.resolve();
+    return listNativeStemArchives(userId).then(setDeviceStems).catch((reason) => reportError(reason));
+  };
+  const [isDeviceStemsLoading, setIsDeviceStemsLoading] = useState(false);
 
 
   const [driveFiles, setDriveFiles] = useState<DriveStemFile[]>([]);  const [driveLoading, setDriveLoading] = useState(false);
@@ -258,18 +271,29 @@ export function VolumeMixerModal({
   useEffect(() => {
     setPreloadStatus(null);
     if (!isOpen || audioSource !== "local" || !userId || !songId) return;
+    if (loadedStems && loadedStems.length > 0) setStems(loadedStems);
     const current = ++revision.current;
     const controller = new AbortController();
     abortRef.current = controller;
     const start = async () => {
       try {
+        // Stems preloaded by the page are reused so the mixer opens instantly without re-extracting.
+        let preloadedIds = new Set<string>();
+        try { preloadedIds = new Set(getEngine?.().getStemMixes().map((mix) => mix.id) ?? []); } catch {}
+        const reusable = (loadedStems ?? []).length > 0
+          && preloadedIds.size === loadedStems!.length
+          && loadedStems!.every((stem) => preloadedIds.has(stem.stemId));
         const [saved, folder] = await Promise.all([
-          resolveSongAudioStems(userId, songId, songTitle ?? "", controller.signal),
+          reusable ? Promise.resolve(loadedStems!) : resolveSongAudioStems(userId, songId, songTitle ?? "", controller.signal),
           getSavedAudioFolderHandle(userId),
         ]);
         if (current !== revision.current || controller.signal.aborted) return;
         setStems(saved);
-        onStemsChangedRef.current?.(saved);
+        // Skip when the engine already holds these exact stems so reopening never reloads the tracks view.
+        let loadedIds = new Set<string>();
+        try { loadedIds = new Set(getEngine?.().getStemMixes().map((mix) => mix.id) ?? []); } catch {}
+        const alreadyLoaded = saved.length > 0 && loadedIds.size === saved.length && saved.every((stem) => loadedIds.has(stem.stemId));
+        if (!alreadyLoaded) onStemsChangedRef.current?.(saved);
         setLoadedKey(`${userId}:${songId}`);
         const fallbackName = getLinkedFallbackFolderName(userId);
         const resolvedFolderName = folder?.folderName ?? fallbackName;
@@ -299,6 +323,7 @@ export function VolumeMixerModal({
       controller.abort("Modal closed or song changed");
       folderRef.current = null;
     };
+  // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isOpen, audioSource, userId, songId, songTitle, getEngine, loadWhilePaused, reportError]);
 
   useEffect(() => {
@@ -465,7 +490,7 @@ export function VolumeMixerModal({
         setDriveStatus(
           hasFolder
             ? `Extracting stems & saving ZIP to "${linkedFolderName || "linked folder"}"...`
-            : "Extracting stems & saving ZIP to Downloads...",
+            : "Extracting stems & saving them to app data...",
         );
         setDriveProgress({
           percent: 100,
@@ -644,7 +669,7 @@ export function VolumeMixerModal({
                   <div>
                     <h4 className="text-sm font-black uppercase tracking-wider text-zinc-100">Google Drive Stems</h4>
                     <p className="text-[11px] font-medium text-zinc-400">
-                      Select a song ZIP or stem audio file to download to your device Downloads folder for {songTitle || "this song"}.
+                      Select a song ZIP or stem audio file to save privately in this app for {songTitle || "this song"}.
                     </p>
                   </div>
                   <div className="flex items-center gap-2">
@@ -803,13 +828,21 @@ export function VolumeMixerModal({
             }`}
             disabled={busy || playing || !userId || !songId || !multitrack}
             title={
-              hasFolder
+              isNativeApp()
+                ? "View stems downloaded into this app's private storage"
+                : hasFolder
                 ? `Linked folder: ${linkedFolderName || "Stems"} — click to assign another folder or cancel`
                 : "Assign a folder where Google Drive & imported stems (Song_name - Artist.zip) are stored"
             }
             onClick={() => {
               if (!userId || !songId) {
                 reportError(new Error("Select a song and sign in first."));
+                return;
+              }
+              if (isNativeApp()) {
+                setIsDeviceStemsOpen(true);
+                setIsDeviceStemsLoading(true);
+                void refreshDeviceStems().finally(() => setIsDeviceStemsLoading(false));
                 return;
               }
               if (!isDirectoryHandlePickerSupported()) {
@@ -862,8 +895,90 @@ export function VolumeMixerModal({
               });
             }}
           >
-            {hasFolder ? "Folder Linked" : "Link Folder"}
+            {isNativeApp() ? "Device Stems" : hasFolder ? "Folder Linked" : "Link Folder"}
           </button>
+          {isDeviceStemsOpen && (
+            <div className="fixed inset-0 z-[610000] flex items-end justify-center p-0 sm:items-center sm:p-4">
+              <div className="absolute inset-0 bg-black/75 backdrop-blur-sm" onClick={() => setIsDeviceStemsOpen(false)} />
+              <div className="relative z-10 flex max-h-[85vh] w-full flex-col overflow-hidden rounded-t-3xl border border-white/10 bg-[#1e1e22] shadow-2xl sm:max-w-lg sm:rounded-2xl">
+                <div className="flex items-center justify-between border-b border-white/10 px-5 py-4">
+                  <div>
+                    <h4 className="text-sm font-black uppercase tracking-wider text-zinc-100">Downloaded Stems</h4>
+                    <p className="mt-0.5 text-[11px] text-zinc-400">Private files stored by Worship Matrix on this device.</p>
+                  </div>
+                  <button type="button" onClick={() => setIsDeviceStemsOpen(false)} className="flex h-8 w-8 items-center justify-center rounded-full bg-[#303037] text-zinc-300">
+                    <span className="material-symbols-outlined text-[18px]">close</span>
+                  </button>
+                </div>
+                <div className="min-h-0 flex-1 overflow-y-auto p-3">
+                  {isDeviceStemsLoading ? (
+                    <p className="p-6 text-center text-xs text-zinc-400">Loading downloaded stems...</p>
+                  ) : deviceStems.archives.length === 0 && deviceStems.loose.length === 0 ? (
+                    <p className="p-6 text-center text-xs text-zinc-400">No stems have been downloaded to this device yet.</p>
+                  ) : (
+                    <div className="overflow-hidden rounded-xl border border-white/10 bg-[#16161a]">
+                      {deviceStems.archives.map((archive) => {
+                        const isOpen = openDeviceFolders.has(archive.path);
+                        return (
+                          <div key={archive.path} className="border-b border-white/5 last:border-b-0">
+                            <div className="flex items-center gap-2 px-3 py-2.5">
+                              <button
+                                type="button"
+                                className="flex min-w-0 flex-1 items-center gap-3 text-left"
+                                onClick={() => setOpenDeviceFolders((current) => {
+                                  const next = new Set(current);
+                                  if (!next.delete(archive.path)) next.add(archive.path);
+                                  return next;
+                                })}
+                              >
+                                <span className="material-symbols-outlined text-[22px] text-amber-300">{isOpen ? "folder_open" : "folder_zip"}</span>
+                                <span className="min-w-0">
+                                  <span className="block truncate text-xs font-semibold text-zinc-100">{archive.name}</span>
+                                  <span className="block text-[10px] text-zinc-500">
+                                    {archive.entries.length} file{archive.entries.length === 1 ? "" : "s"}
+                                    {archive.size > 0 ? ` · ${formatDriveFileSize(String(archive.size)) ?? ""}` : ""}
+                                  </span>
+                                </span>
+                              </button>
+                              <button
+                                type="button"
+                                aria-label={`Delete ${archive.name}`}
+                                className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-zinc-400 hover:bg-red-500/15 hover:text-red-300"
+                                onClick={() => {
+                                  if (!window.confirm(`Delete "${archive.name}" from this device?`)) return;
+                                  void removeNativeArchive(archive.path).then(refreshDeviceStems).catch((reason) => reportError(reason));
+                                }}
+                              >
+                                <span className="material-symbols-outlined text-[18px]">delete</span>
+                              </button>
+                            </div>
+                            {isOpen && archive.entries.map((entry) => (
+                              <div key={entry.key} className="flex items-center gap-3 border-t border-white/5 bg-black/20 py-2 pl-12 pr-3">
+                                <span className="material-symbols-outlined text-[18px] text-cyan-300">audio_file</span>
+                                <div className="min-w-0">
+                                  <p className="truncate text-xs text-zinc-200">{entry.fileName}</p>
+                                  <p className="text-[10px] uppercase tracking-wider text-zinc-500">{entry.role}</p>
+                                </div>
+                              </div>
+                            ))}
+                          </div>
+                        );
+                      })}
+                      {deviceStems.loose.map((entry) => (
+                        <div key={entry.key} className="flex items-center gap-3 border-b border-white/5 px-3 py-2.5 last:border-b-0">
+                          <span className="material-symbols-outlined text-[22px] text-cyan-300">audio_file</span>
+                          <div className="min-w-0">
+                            <p className="truncate text-xs font-semibold text-zinc-100">{entry.fileName}</p>
+                            <p className="text-[10px] uppercase tracking-wider text-zinc-500">{entry.role}</p>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              </div>
+            </div>
+          )}
           <div className="ml-auto flex items-center gap-2">
             {assignMode && <button type="button" disabled={!onApplySmcStemPreset} className="rounded-lg bg-cyan-500/15 text-cyan-300 border border-cyan-400/30 hover:bg-cyan-500/25 px-3 py-1.5 transition-colors disabled:opacity-40" onClick={onApplySmcStemPreset}>Auto-Map Strips 3–8</button>}
             <button type="button" disabled={!onStartMidiLearn} aria-pressed={assignMode} className={`rounded-lg px-3 py-1.5 border transition-colors disabled:opacity-40 ${assignMode ? "bg-blue-600 border-blue-400 text-white" : "bg-[#38383d] hover:bg-[#44444a] border-white/10 text-zinc-200"}`} onClick={() => setAssignMode(!assignMode)}>MIDI Assign</button>
@@ -913,7 +1028,7 @@ export function VolumeMixerModal({
             } catch {}
             const clickGuideVal = (localClickVolume + guideVolume) / 2;
             const clickGuideLeftEnabled = !isClickGuideHardPannedRight;
-            const clickGuideRightEnabled = true;
+            const clickGuideRightEnabled = !clickGuideLeftOnly;
             const activeSongStems = stems.filter(
               (stem) => stem.ownerId === userId && stem.songId === songId,
             );
@@ -951,7 +1066,14 @@ export function VolumeMixerModal({
                       <button
                         type="button"
                         aria-pressed={clickGuideLeftEnabled}
-                        onClick={() => setIsClickGuideHardPannedRight(clickGuideLeftEnabled)}
+                        onClick={() => {
+                          if (clickGuideLeftEnabled) {
+                            if (!clickGuideRightEnabled) return;
+                            setIsClickGuideHardPannedRight(true);
+                          } else {
+                            setIsClickGuideHardPannedRight(false);
+                          }
+                        }}
                         className={`flex-1 py-0.5 rounded text-[9px] font-black uppercase cursor-pointer ${
                           clickGuideLeftEnabled
                             ? "bg-[#2563eb] text-white"
@@ -963,7 +1085,14 @@ export function VolumeMixerModal({
                       <button
                         type="button"
                         aria-pressed={clickGuideRightEnabled}
-                        onClick={() => setIsClickGuideHardPannedRight(false)}
+                        onClick={() => {
+                          if (clickGuideRightEnabled) {
+                            if (!clickGuideLeftEnabled) return;
+                            setClickGuideLeftOnly(true);
+                          } else {
+                            setClickGuideLeftOnly(false);
+                          }
+                        }}
                         className={`flex-1 py-0.5 rounded text-[9px] font-black uppercase cursor-pointer ${
                           clickGuideRightEnabled
                             ? "bg-[#2563eb] text-white"

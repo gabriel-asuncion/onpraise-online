@@ -3,12 +3,14 @@
 import { useState } from "react";
 import { usePwaInstall } from "../hooks/usePwaInstall";
 import { useOnlineStatus } from "../app/context/NetworkContext";
+import { isNativeApp } from "../lib/native-platform";
 
 export default function PwaInstallPrompt({ installedOnly = false }: { installedOnly?: boolean }) {
   const { isIOS, isInApp, standalone, installed, prompt, stage, progress, error, prepare, install, close } = usePwaInstall();
   const { isOnline, openNoConnectionModal } = useOnlineStatus();
   const [showOpenHelp, setShowOpenHelp] = useState(false);
 
+  if (isNativeApp()) return null;
   if ((standalone && installedOnly) || (installedOnly && !installed)) return null;
   return (
     <div className="w-full max-w-sm space-y-2 text-center">

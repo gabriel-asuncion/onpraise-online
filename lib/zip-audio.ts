@@ -1,3 +1,5 @@
+import { markExtractedFrom } from "./stem-origin.ts";
+
 const AUDIO_EXT_REGEX = /\.(wav|mp3|m4a|aac|ogg|flac|aiff?|opus)$/i;
 const INSTRUMENTAL_TOKEN_REGEX = /(?:^|[\s._\-([\]])instrum(?:ental)?(?=$|[\s._\-)\]])/i;
 
@@ -122,7 +124,9 @@ export async function extractAudioFilesFromZip(zipFile: File, signal?: AbortSign
       throw new Error(`Unsupported ZIP compression method (${compressionMethod}) for "${baseName}".`);
     }
 
-    extracted.push(new File([audioBuffer], baseName, { type: inferAudioMimeType(baseName) }));
+    const audioFile = new File([audioBuffer], baseName, { type: inferAudioMimeType(baseName) });
+    markExtractedFrom(audioFile, zipFile);
+    extracted.push(audioFile);
   }
 
   return extracted.sort((a, b) => a.name.localeCompare(b.name));

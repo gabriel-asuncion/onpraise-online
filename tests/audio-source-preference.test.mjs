@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { getSavedAudioSource, resolveEffectiveAudioSource, saveAudioSourcePreference } from "../lib/audio-source-preference.ts";
+import { getSavedAudioSource, resolveEffectiveAudioSource, saveAudioSourcePreference, shouldUseLocalStems } from "../lib/audio-source-preference.ts";
 
 test("offline audio source preferences are account-scoped and marked for sync", async () => {
   const originalStorage = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
@@ -31,4 +31,17 @@ test("offline audio source preferences are account-scoped and marked for sync", 
     if (originalNavigator) Object.defineProperty(globalThis, "navigator", originalNavigator);
     else delete globalThis.navigator;
   }
+});
+
+test("downloaded stems default to local unless youtube was explicitly chosen", async () => {
+  const values = new Map();
+  Object.defineProperty(globalThis, "localStorage", { configurable: true, value: {
+    getItem: (key) => values.get(key) ?? null,
+    setItem: (key, value) => values.set(key, value),
+    removeItem: (key) => values.delete(key),
+  } });
+  Object.defineProperty(globalThis, "navigator", { configurable: true, value: { onLine: false } });
+  assert.equal(shouldUseLocalStems("fresh", getSavedAudioSource("fresh")), true);
+  await saveAudioSourcePreference("picked", "youtube");
+  assert.equal(shouldUseLocalStems("picked", getSavedAudioSource("picked")), false);
 });

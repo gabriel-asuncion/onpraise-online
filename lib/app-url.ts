@@ -14,10 +14,8 @@ export function getPublicWebOrigin(): string {
 }
 
 export function getOAuthCallbackUrl(invite?: string | null): string {
-  const nativeCallback = process.env.NEXT_PUBLIC_NATIVE_OAUTH_REDIRECT_URL?.trim();
-  const callback = new URL(
-    isNativeApp() && nativeCallback ? nativeCallback : `${getPublicWebOrigin()}/auth/callback`,
-  );
+  const callback = new URL(`${getPublicWebOrigin()}/auth/callback`);
+  if (isNativeApp()) callback.searchParams.set("native", "1");
   if (invite) callback.searchParams.set("invite", invite);
   return callback.toString();
 }

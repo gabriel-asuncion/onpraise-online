@@ -1,5 +1,6 @@
 import { normalizeSectionNameToAudioFile } from "../utils/setlist-helpers";
 import { useEffect } from "react";
+import { isClickGuideLeftOnly, resolveClickGuidePan, subscribeClickGuidePan } from "../../../../../lib/click-guide-pan";
 
 // Bypasses React state completely for zero-latency hardware access
 let globalAudioContext: AudioContext | null = null;
@@ -12,12 +13,20 @@ const activePanners = new Set<StereoPannerNode>();
 // ✅ SURGICAL FIX: Track scheduled nodes so we can kill ghost beats & in-flight callouts on jumps
 let scheduledNodes: { source: AudioScheduledSourceNode; time: number; endTime: number }[] = [];
 
-export const setAudioPanRight = (enabled: boolean) => {
-  isHardPanRightEnabled = enabled;
+const currentPan = () => resolveClickGuidePan(isHardPanRightEnabled, isClickGuideLeftOnly());
+const refreshActivePanners = () => {
+  const pan = currentPan();
   activePanners.forEach((panner) => {
-    panner.pan.value = enabled ? 1 : 0;
+    panner.pan.value = pan;
   });
 };
+
+export const setAudioPanRight = (enabled: boolean) => {
+  isHardPanRightEnabled = enabled;
+  refreshActivePanners();
+};
+
+if (typeof window !== "undefined") subscribeClickGuidePan(refreshActivePanners);
 
 export const setGuideCueVolume = (volume: number) => {
   guideCueVolume = Math.max(0, Math.min(1, volume));
@@ -68,9 +77,9 @@ export const playZeroLatencyAudio = (key: string, volume: number = 1.0, time: nu
 
     const gainNode = ctx.createGain();
     gainNode.gain.value = volume;
-    if (isHardPanRightEnabled) {
+    if (currentPan() !== 0) {
       const pannerNode = ctx.createStereoPanner();
-      pannerNode.pan.value = 1;
+      pannerNode.pan.value = currentPan();
       activePanners.add(pannerNode);
       source.onended = () => activePanners.delete(pannerNode);
       source.connect(gainNode);
@@ -121,7 +130,7 @@ export const playFallbackMetronomeClick = (pulse: 1 | 2, volume: number, time = 
   gain.gain.setValueAtTime(0.0001, startTime);
   gain.gain.exponentialRampToValueAtTime(Math.max(0.0001, volume), startTime + 0.001);
   gain.gain.exponentialRampToValueAtTime(0.0001, startTime + duration);
-  output.pan.value = isHardPanRightEnabled ? 1 : 0;
+  output.pan.value = currentPan();
   activePanners.add(output);
   oscillator.connect(gain);
   gain.connect(output);

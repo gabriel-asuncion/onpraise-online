@@ -505,7 +505,7 @@ export async function saveStemsZipToLinkedFolderOrDownloads(
   extractedStems: File[],
   songTitle?: string,
   songArtist?: string,
-): Promise<"linked-folder" | "downloads"> {
+): Promise<"linked-folder" | "app-data" | "downloads"> {
   if (extractedStems.length === 0) return "downloads";
 
   const cleanTitle = (songTitle ?? "").trim().replace(/[<>:"/\\|?*\x00-\x1f]/g, "").trim();
@@ -516,6 +516,9 @@ export async function saveStemsZipToLinkedFolderOrDownloads(
       ? sourceFiles[0]
       : await createZipFromFiles(extractedStems, `${fallbackZipBase}.zip`);
   const targetName = formatStemDownloadFileName(archiveFile.name, songTitle);
+  if (isNativeApp()) {
+    return "app-data";
+  }
 
   try {
     const savedFolder = await getSavedAudioFolderHandle(ownerId);

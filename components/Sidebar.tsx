@@ -498,9 +498,7 @@ export default function Sidebar({ isNavVisible }: { isNavVisible: boolean }) {
     <>
       <aside className={`w-20 h-[100dvh] bg-surface-container-lowest border-r border-outline-variant/30 shrink-0 select-none z-40 sticky top-0 transition-all duration-300 flex-col items-center justify-between hidden md:flex ${isPlaymodeActive ? "-ml-20 opacity-0 pointer-events-none" : "ml-0 opacity-100"}`} suppressHydrationWarning>
         <div className="flex flex-col items-center gap-8 w-full pt-6">
-          <Link href="/dashboard" className="w-10 h-10 flex items-center justify-center transition-transform active:scale-95">
-            <img src="/assets/logo.svg" className="w-9 h-9 object-contain" alt="Logo" />
-          </Link>
+          <div className="h-1" aria-hidden="true" />
           <div className="flex flex-col items-center gap-4 w-full px-2">
             {navItems.map((item) => {
               const isActive = item.isAction

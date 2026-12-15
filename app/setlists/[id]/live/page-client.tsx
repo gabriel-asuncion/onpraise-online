@@ -31,7 +31,8 @@ import { useLocalPreferences } from "./hooks/useLocalPreferences";
 import { useSetlistData } from "./hooks/useSetlistData";
 import { useLivePresence } from "./hooks/useLivePresence";
 import { extractYoutubeVideoId, useYouTubeSync } from "./hooks/useYouTubeSync";
-import { getSavedAudioSource, refreshSavedAudioSource, resolveEffectiveAudioSource, saveAudioSourcePreference, type AudioSourceMode } from "../../../../lib/audio-source-preference";
+import { beginStemLoad, decodeStemsWithProgress, endStemLoad } from "../../../../lib/stem-load-progress";
+import { shouldUseLocalStems, getSavedAudioSource, refreshSavedAudioSource, resolveEffectiveAudioSource, saveAudioSourcePreference, type AudioSourceMode } from "../../../../lib/audio-source-preference";
 import { useMultitrackEngine } from "../../../../hooks/useMultitrackEngine";
 import type { DecodedStem } from "../../../../lib/multitrack-engine";
 import { resolveSongAudioStems, type StoredAudioStem } from "../../../../lib/offline-audio";
@@ -348,6 +349,7 @@ export default function SetlistPerformanceRoomPage() {
   type StemPreloadPromise = Promise<PreloadedSongStemBundle | null>;
   type StemPreloadInFlightMap = Map<string, StemPreloadPromise>;
   const preloadedSongStemsRef = useRef<PreloadedStemMap>(new Map());
+  const onStemsFoundRef = useRef<((songId: string) => void) | null>(null);
   const stemPreloadInFlightRef = useRef<StemPreloadInFlightMap>(new Map());
   const preloadedActiveSongIdRef = useRef<string | null>(null);
   const [stemCacheGeneration, setStemCacheGeneration] = useState(0);
@@ -365,6 +367,8 @@ export default function SetlistPerformanceRoomPage() {
     if (inFlight) return inFlight;
 
     const task = (async (): Promise<PreloadedSongStemBundle | null> => {
+      beginStemLoad(song.id);
+      try {
       const stems = await resolveSongAudioStems(
         userId,
         song.id,
@@ -374,12 +378,12 @@ export default function SetlistPerformanceRoomPage() {
         requestPermissionIfNeeded
       );
       if (signal?.aborted) return null;
+      if (stems.length > 0) onStemsFoundRef.current?.(song.id);
       const context = getLocalAudioContext();
       if (!context) throw new Error("The audio context has not been initialized.");
 
       const decodedStems: DecodedStem[] = stems.length > 0
-        ? await Promise.all(
-            stems.map(async (stem) => ({
+        ? await decodeStemsWithProgress(song.id, stems, async (stem) => ({
               id: stem.stemId,
               buffer: await context.decodeAudioData(await stem.blob.arrayBuffer()),
               volume: 1,
@@ -388,7 +392,6 @@ export default function SetlistPerformanceRoomPage() {
               role: stem.role,
               sourceVersion: stem.updatedAt,
             }))
-          )
         : [];
 
       if (signal?.aborted) return null;
@@ -401,6 +404,9 @@ export default function SetlistPerformanceRoomPage() {
         preloadedSongStemsRef.current.delete(oldest);
       }
       return bundle;
+      } finally {
+        endStemLoad(song.id);
+      }
     })().finally(() => {
       stemPreloadInFlightRef.current.delete(song.id);
     });
@@ -410,6 +416,15 @@ export default function SetlistPerformanceRoomPage() {
   }, [getLocalAudioContext]);
 
   const { clear: clearStems, loadDecoded, crossfadeToDecoded } = multitrack;
+  useEffect(() => {
+    onStemsFoundRef.current = (songId) => {
+      if (songId !== activeSongRef.current?.id || !stemUserId || !shouldUseLocalStems(stemUserId, getSavedAudioSource(stemUserId))) return;
+      setIsLyricsMode(false);
+      setIsSimplifiedMode(false);
+      setIsTracksMode(true);
+    };
+    return () => { onStemsFoundRef.current = null; };
+  });
   const pendingSongCrossfadeRef = useRef<{
     nextTrackIndex: number;
     targetSectionIndex: number;
@@ -450,7 +465,7 @@ export default function SetlistPerformanceRoomPage() {
       setIsStemsLoading(false);
 
       if (bundle.decodedStems.length > 0) {
-        if (savedAudioSourceRef.current === "local" && audioSourceRef.current !== "local") {
+        if (shouldUseLocalStems(stemUserId, savedAudioSourceRef.current) && audioSourceRef.current !== "local") {
           changeAudioSource("local");
         }
         if (isPlayingRef.current && audioSourceRef.current === "local" && !multitrack.getEngine().isPlaying) {
@@ -1796,7 +1811,11 @@ export default function SetlistPerformanceRoomPage() {
     // Apply the exact scrubbed beat memory (or pre-roll 0:00 when starting at Section 0 with a positive offset)
     let startTimestamp = getGlobalTime();
     const songForStart = activeSongRef.current;
-    const effectiveStartBeat = explicitScrubBeat;
+    const effectiveStartBeat = explicitScrubBeat ?? (
+      currentSectionIndexRef.current === 0
+        ? getYoutubeStartBeat(songForStart?.tempo || 75, songForStart?.youtube_sync_offset_ms || 0)
+        : null
+    );
     setExplicitScrubBeat(null);
     if (effectiveStartBeat !== null && songForStart) {
       const sectionStartBeat = beatMapRef.current.sectionStartBeats[currentSectionIndexRef.current] || 0;
@@ -1811,7 +1830,7 @@ export default function SetlistPerformanceRoomPage() {
         startBeat,
         0,
         songForStart?.tempo || 75,
-        currentSectionIndexRef.current === 0 ? 0 : (songForStart?.youtube_sync_offset_ms || 0)
+        songForStart?.youtube_sync_offset_ms || 0
       );
       isYtBackingTrackStartRef.current = true;
       pendingYoutubeStartRef.current = {
@@ -1992,9 +2011,7 @@ export default function SetlistPerformanceRoomPage() {
       const globalTime = getGlobalTime();
       const beatDurationMs = 60000 / (song.tempo || 75);
       const sectionStartBeat = beatMapRef.current.sectionStartBeats[pendingStart.sectionIndex] || 0;
-      const effectiveOffsetMs = pendingStart.sectionIndex === 0 && pendingStart.exactBeat == null
-        ? 0
-        : song.youtube_sync_offset_ms || 0;
+      const effectiveOffsetMs = song.youtube_sync_offset_ms || 0;
       const absoluteBeat = ((actualYoutubeTime * 1000) - effectiveOffsetMs) / beatDurationMs;
       const sectionElapsedMs = (absoluteBeat - sectionStartBeat) * beatDurationMs;
       const startTimestamp = globalTime - sectionElapsedMs;
@@ -2124,8 +2141,7 @@ export default function SetlistPerformanceRoomPage() {
       typeof player.seekTo !== "function"
     ) return;
 
-    const startsAtSongBeginning = mode === "start" && sectionIndex === 0;
-    const offsetMs = startsAtSongBeginning ? 0 : song.youtube_sync_offset_ms || 0;
+    const offsetMs = song.youtube_sync_offset_ms || 0;
     const now = getGlobalTime();
 
     // ✅ NO CLAMPING: Allow negative time so engine knows we are in the Pre-Roll!
@@ -2697,10 +2713,7 @@ export default function SetlistPerformanceRoomPage() {
     exactStartBeat?: number | null,
     audioAnchor?: { audioTime: number; absoluteBeat: number }
   ) {
-    mediaSyncOffsetMsRef.current =
-      (isInitialStart || youtubeSyncMode === "start") && targetSectionIdx === 0
-        ? 0
-        : activeSongRef.current?.youtube_sync_offset_ms || 0;
+    mediaSyncOffsetMsRef.current = activeSongRef.current?.youtube_sync_offset_ms || 0;
     if (isInitialStart) setPlaybackSessionId((sessionId) => sessionId + 1);
     pendingSongCrossfadeRef.current = null;
     if (cancelFutureAudio) cancelFutureAudio();
@@ -2761,9 +2774,7 @@ export default function SetlistPerformanceRoomPage() {
           const now = getPlaybackTime();
           const startAt = Math.max(audioCtx.currentTime + 0.025, audioCtx.currentTime + ((jumpTime - now) / 1000));
           const sectionStartBeat = beatMapRef.current.sectionStartBeats[targetSectionIdx] || 0;
-          const localOffsetMs = isInitialStart && targetSectionIdx === 0
-            ? 0
-            : Math.max(0, song.youtube_sync_offset_ms || 0);
+          const localOffsetMs = Math.max(0, song.youtube_sync_offset_ms || 0);
           const elapsedMs = isInitialStart
             ? (exactStartBeat !== undefined && exactStartBeat !== null
                 ? (exactStartBeat - sectionStartBeat) * beatSpeedSecs * 1000
@@ -2823,8 +2834,8 @@ export default function SetlistPerformanceRoomPage() {
     lastAudioBeatRef.current = audioAnchor
       ? (audioAnchor.absoluteBeat >= -0.06 && audioAnchor.absoluteBeat <= 0.08
           ? 0
-          : Math.max(0, Math.ceil((audioAnchor.absoluteBeat - 0.0001) / beatUnit)) * beatUnit)
-      : Math.max(0, Math.ceil((absoluteStart - 0.0001) / beatUnit)) * beatUnit;
+          : Math.ceil((audioAnchor.absoluteBeat - 0.0001) / beatUnit) * beatUnit)
+      : Math.ceil((absoluteStart - 0.0001) / beatUnit) * beatUnit;
     lastBeatRef.current = 0; lastVisualBeatRef.current = 0;
     setTracksPlayheadBeat(isPlayingRef.current
       ? sectionStartBeat + (getGlobalTime() - jumpTime) / beatDurationMs
@@ -2977,6 +2988,8 @@ export default function SetlistPerformanceRoomPage() {
     sendSupabaseBroadcast({ action: "START", trackIndex: nextTrackIndex, sectionIndex: 0, mdSectionStartTime: jumpTime, isYtSource: keepYtSource });
   }
 
+  const pendingStemStartRef = useRef(false);
+  const handleToggleFlowPlaybackStateRef = useRef<() => void>(() => {});
   function handleToggleFlowPlaybackState() {
     if (!hasCurrentPlaybackAuthority()) { setIsMdLockModalOpen(true); return; }
     if (autoAdvanceTimeoutRef.current) {
@@ -3002,9 +3015,34 @@ export default function SetlistPerformanceRoomPage() {
       if (localPresenceUserRef.current?.isMD) sendSupabaseBroadcast({ action: "STOP", exactBeat: beat, trackIndex });
     } else {
       if (sections.length === 0 || !activeSong) return;
+      if (pendingStemStartRef.current) {
+        pendingStemStartRef.current = false;
+        setPlaybackClockNotice(null);
+        return;
+      }
+      if (audioSourceRef.current === "local" && isStemsLoadingRef.current) {
+        // Hold the timeline until stems are decoded so audio and clock start together.
+        pendingStemStartRef.current = true;
+        setPlaybackClockNotice("Loading stem audio… playback starts when ready.");
+        const startedAt = Date.now();
+        const waitForStems = () => {
+          if (!pendingStemStartRef.current) return;
+          if (isStemsLoadingRef.current && Date.now() - startedAt < 60000) {
+            window.setTimeout(waitForStems, 100);
+            return;
+          }
+          pendingStemStartRef.current = false;
+          setPlaybackClockNotice(null);
+          if (!isPlayingRef.current) handleToggleFlowPlaybackStateRef.current();
+        };
+        waitForStems();
+        return;
+      }
       executeStartSequence(audioSourceRef.current === "youtube" && !localMode && localPresenceUserRef.current?.isMD === true && isYoutubeSyncEnabled && !!youtubeVideoId);
     }
   }
+
+  handleToggleFlowPlaybackStateRef.current = handleToggleFlowPlaybackState;
 
   function handleResetFlowTrigger(preservePosition = false) {
     void stopPlaybackTelemetry();
@@ -3924,6 +3962,7 @@ export default function SetlistPerformanceRoomPage() {
       ) : isTracksMode ? (
         <div className="flex-1 flex flex-col w-full h-full relative overflow-hidden bg-[#09090b]">
           <TracksView
+            isStemsLoading={isStemsLoading}
              midiZoomSteps={midiZoomSteps}
              activeSong={activeSong} // ✅ SURGICAL FIX: Feed the raw song data so it can parse line timings
              sections={sections}
@@ -3985,6 +4024,7 @@ export default function SetlistPerformanceRoomPage() {
       {/* ✅ OVERLAYS & MODALS: Locked rigidly to the viewport */}
       {/* ========================================================================= */}
       <SettingsModal
+        loadedStems={storedStems}
         audioSource={audioSource} onAudioSourceChange={selectAudioSource} isOnline={!localMode} openNoConnectionModal={openNoConnectionModal}
         multitrack={multitrack}
         songId={(isPlayingRef.current ? playingSongRef.current : activeSongRef.current)?.id}

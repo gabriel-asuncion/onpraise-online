@@ -62,7 +62,11 @@ export default function ClientLayoutWrapper({ children }: { children: React.Reac
     return () => window.cancelAnimationFrame(frame);
   }, [pathname]);
 
-  const isFullscreenRoute = pathname === "/" || pathname === "/login" || pathname === "/onboarding";
+  const normalizedPathname = pathname.replace(/\/+$/, "") || "/";
+  const isFullscreenRoute =
+    normalizedPathname === "/" ||
+    normalizedPathname === "/login" ||
+    normalizedPathname === "/onboarding";
 
   if (isFullscreenRoute) {
     return (

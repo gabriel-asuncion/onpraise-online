@@ -18,6 +18,7 @@ interface LivePresenceUser {
 }
 
 interface SettingsModalProps {
+  loadedStems?: import("../../../../../lib/offline-audio").StoredAudioStem[];
   audioSource?: "youtube" | "local";
   onAudioSourceChange?: (next: "youtube" | "local") => void;
   isOnline?: boolean;
@@ -281,15 +282,38 @@ export function SettingsModal(props: SettingsModalProps) {
   const setLineSpacing = (value: number) => updateDraft("lineSpacing", value);
   const setLyricsFontSize = (value: number) => updateDraft("lyricsFontSize", value);
   const setIsMetronomeSoundEnabled = (value: boolean) => updateDraft("isMetronomeSoundEnabled", value);
-  const setMetronomeSoundType = (value: "blip" | "bell" | "block" | "glass") => updateDraft("metronomeSoundType", value);
-  const setLocalClickVolume = (value: number) => updateDraft("localClickVolume", value);
-  const setGuideVolume = (value: number) => updateDraft("guideVolume", value);
-  const setYoutubeVolume = (value: number) => updateDraft("youtubeVolume", value);
+  // Stage mixer edits take effect immediately so they are audible while adjusting.
+  const updateLive = <K extends keyof DraftSettings>(key: K, value: DraftSettings[K]) => {
+    setDraft((current) => ({ ...current, [key]: value }));
+    setInitialDraft((current) => ({ ...current, [key]: value }));
+  };
+  const setMetronomeSoundType = (value: "blip" | "bell" | "block" | "glass") => {
+    updateLive("metronomeSoundType", value);
+    props.setMetronomeSoundType(value);
+  };
+  const setLocalClickVolume = (value: number) => {
+    updateLive("localClickVolume", value);
+    props.setLocalClickVolume(value);
+  };
+  const setGuideVolume = (value: number) => {
+    updateLive("guideVolume", value);
+    props.setGuideVolume(value);
+  };
+  const setYoutubeVolume = (value: number) => {
+    updateLive("youtubeVolume", value);
+    props.setYoutubeVolume(value);
+  };
   const setIsYoutubeSyncEnabled = (value: boolean) => updateDraft("isYoutubeSyncEnabled", value);
-  const setMixerMutes: React.Dispatch<React.SetStateAction<typeof mixerMutes>> = (value) =>
-    updateDraft("mixerMutes", typeof value === "function" ? value(draft.mixerMutes) : value);
-  const setMixerSolos: React.Dispatch<React.SetStateAction<typeof mixerSolos>> = (value) =>
-    updateDraft("mixerSolos", typeof value === "function" ? value(draft.mixerSolos) : value);
+  const setMixerMutes: React.Dispatch<React.SetStateAction<typeof mixerMutes>> = (value) => {
+    const next = typeof value === "function" ? value(draft.mixerMutes) : value;
+    updateLive("mixerMutes", next);
+    props.setMixerMutes(next);
+  };
+  const setMixerSolos: React.Dispatch<React.SetStateAction<typeof mixerSolos>> = (value) => {
+    const next = typeof value === "function" ? value(draft.mixerSolos) : value;
+    updateLive("mixerSolos", next);
+    props.setMixerSolos(next);
+  };
 
   const closeWithoutApplying = () => {
     setShowApplyConfirm(false);
@@ -652,7 +676,7 @@ export function SettingsModal(props: SettingsModalProps) {
           )}
 
           <div className="pt-2 flex flex-col gap-2">
-            <button onClick={() => setShowApplyConfirm(true)} disabled={!isDirty} className="w-full py-3.5 px-4 bg-[#2563eb] hover:bg-blue-700 disabled:opacity-40 active:scale-[0.98] rounded-xl flex items-center justify-center gap-2 shadow-[0_4px_20px_rgba(37,99,235,0.4)] transition-all cursor-pointer border border-blue-500" type="button">
+            <button onClick={applyChanges} disabled={!isDirty} className="w-full py-3.5 px-4 bg-[#2563eb] hover:bg-blue-700 disabled:opacity-40 active:scale-[0.98] rounded-xl flex items-center justify-center gap-2 shadow-[0_4px_20px_rgba(37,99,235,0.4)] transition-all cursor-pointer border border-blue-500" type="button">
               <span className="material-symbols-outlined text-[20px] text-white">check_circle</span>
               <span className="text-[15px] text-white font-extrabold tracking-tight">Apply Settings</span>
             </button>
@@ -676,6 +700,7 @@ export function SettingsModal(props: SettingsModalProps) {
       )}
 
       <VolumeMixerModal
+        loadedStems={props.loadedStems}
         isOpen={isMixerOpen} 
         audioSource={draft.audioSource}
         multitrack={props.multitrack}
@@ -702,7 +727,10 @@ export function SettingsModal(props: SettingsModalProps) {
         mixerSolos={mixerSolos}
         setMixerSolos={setMixerSolos}
         isClickGuideHardPannedRight={draft.isClickGuideHardPannedRight}
-        setIsClickGuideHardPannedRight={(value) => updateDraft("isClickGuideHardPannedRight", value)}
+        setIsClickGuideHardPannedRight={(value) => {
+          updateLive("isClickGuideHardPannedRight", value);
+          props.setIsClickGuideHardPannedRight(value);
+        }}
         onNoStemsFallbackToYoutube={props.onNoStemsFallbackToYoutube}
         metronomeSoundType={metronomeSoundType}
         setMetronomeSoundType={setMetronomeSoundType}

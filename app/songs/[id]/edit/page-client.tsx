@@ -1148,6 +1148,7 @@ function SongEditContent() {
   const [audioSource, setAudioSource] = useState<"local" | "youtube">("youtube");
   const audioSourceRef = useRef<"local" | "youtube">("youtube");
   audioSourceRef.current = audioSource;
+  const hasLocalStemsRef = useRef(false);
   const [stemChannels, setStemChannels] = useState<EditorStemChannelRow[]>([]);
   const stemChannelsRef = useRef<EditorStemChannelRow[]>([]);
   stemChannelsRef.current = stemChannels;
@@ -1522,7 +1523,7 @@ function SongEditContent() {
         setDriveStatus(
           folderState === "ready"
             ? `Extracting stems & saving ZIP to "${folderName || "linked folder"}"...`
-            : "Extracting stems & saving ZIP to Downloads...",
+            : "Extracting stems & saving them to app data...",
         );
         setDriveProgress({ loadedBytes: downloaded.size, totalBytes: downloaded.size, percent: 100 });
         const extracted = await extractAudioFilesFromZip(downloaded);
@@ -1536,7 +1537,7 @@ function SongEditContent() {
         setStemsStatus(
           savedTarget === "linked-folder"
             ? `Saved "${file.name}" to linked folder "${folderName || "Stems"}".`
-            : `Saved "${file.name}" to Downloads.`,
+            : `Saved "${file.name}" to private app data.`,
         );
         await ingestAudioFilesForSong(extracted);
       } else {
@@ -2844,6 +2845,11 @@ function formatTimeWithMs(seconds: number) {
           },
           'onStateChange': (event: any) => {
             // Only set playing to true when video is actually decoding frames (state 1)
+            if (event.data === 1 && audioSourceRef.current === "local" && hasLocalStemsRef.current) {
+              // Stems are the selected source; never let the YouTube audio play alongside them.
+              try { event.target.pauseVideo(); } catch {}
+              return;
+            }
             if (event.data === 1) { 
               setYtPlaying(true);
               try {
@@ -2930,6 +2936,22 @@ function formatTimeWithMs(seconds: number) {
   const handlePlayFromSyncPoint = (overrideOffsetMs?: number) => {
     initAudioContext();
     const targetOffsetMs = typeof overrideOffsetMs === "number" ? overrideOffsetMs : formYoutubeSyncOffset;
+    if (audioSourceRef.current === "local" && hasLocalStems) {
+      try {
+        const engine = getMultitrackEngine();
+        const startPos = getYoutubeTimeForTimeline(0, 0, parseInt(formTempo, 10) || 75, targetOffsetMs);
+        engine.stop();
+        engine.play(Math.max(0, startPos));
+        setYtDuration(engine.durationSeconds);
+        const ctx = getAudioContext();
+        if (ctx) ytAudioAnchorRef.current = { audioTime: ctx.currentTime, youtubeTime: startPos, lastObservedYtTime: startPos };
+        nextClickIndexRef.current = null;
+        setYtPlaying(true);
+      } catch (err) {
+        console.error("Stem playback error:", err);
+      }
+      return;
+    }
     if (ytPlayerRef.current && isYtPlayerReadyRef.current && typeof ytPlayerRef.current.seekTo === "function") {
       ytPlayerRef.current.seekTo(
         getYoutubeTimeForTimeline(0, 0, parseInt(formTempo, 10) || 75, targetOffsetMs),
@@ -6001,10 +6023,6 @@ function formatTimeWithMs(seconds: number) {
 
         {editorActiveTab === "timeline" && (
           <>
-          <div className="flex flex-wrap gap-2 px-3 py-2">
-            <button type="button" className="rounded-md bg-surface-container-high px-3 py-2 text-xs font-bold" onClick={() => { lastTickedBeatRef.current = -1; setMetronomeSpeed(METRONOME_SPEEDS[(METRONOME_SPEEDS.indexOf(metronomeSpeed) + 1) % METRONOME_SPEEDS.length]); }}>Click speed: {metronomeSpeed}</button>
-            <button type="button" className="rounded-md bg-surface-container-high px-3 py-2 text-xs font-bold" onClick={() => setMetronomePattern(METRONOME_PATTERNS[(METRONOME_PATTERNS.indexOf(metronomePattern) + 1) % METRONOME_PATTERNS.length])}>Click pattern: {metronomePattern}</button>
-          </div>
           <TimelineArrangement
             key={editingSongId}
             sections={formSections}
@@ -6176,7 +6194,9 @@ function formatTimeWithMs(seconds: number) {
                         setTimeout(() => {
                            if (ytPlayerRef.current && isYtPlayerReadyRef.current && typeof ytPlayerRef.current.seekTo === 'function') {
                               ytPlayerRef.current.seekTo(seekTime, true);
-                              if (!ytPlaying && typeof ytPlayerRef.current.pauseVideo === 'function') {
+                              if (audioSourceRef.current === "local" && hasLocalStems) {
+                                 ytPlayerRef.current.pauseVideo?.();
+                              } else if (!ytPlaying && typeof ytPlayerRef.current.pauseVideo === 'function') {
                                  ytPlayerRef.current.pauseVideo();
                               } else if (ytPlaying && typeof ytPlayerRef.current.playVideo === 'function') {
                                  ytPlayerRef.current.playVideo();
@@ -6495,10 +6515,7 @@ function formatTimeWithMs(seconds: number) {
                     </button>
                     
                     <button type="button" onClick={() => {
-                        initAudioContext();
-                        if (!ytPlayerRef.current || typeof ytPlayerRef.current.playVideo !== 'function') return;
-                        if (ytPlaying) ytPlayerRef.current.pauseVideo();
-                        else ytPlayerRef.current.playVideo();
+                        handleTogglePlayback();
                     }} className="w-14 h-14 rounded-full bg-primary text-on-primary flex items-center justify-center shadow-md hover:bg-primary/90 cursor-pointer transition-colors shrink-0 mx-2">
                       <span className="material-symbols-outlined !text-[32px]">{ytPlaying ? 'pause' : 'play_arrow'}</span>
                     </button>

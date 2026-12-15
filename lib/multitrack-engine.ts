@@ -137,7 +137,7 @@ export class MultitrackEngine {
     }));
   }
 
-  getStemWaveforms(bucketCount = 240): StemWaveform[] {
+  getStemWaveforms(bucketCount = 2400): StemWaveform[] {
     return this.stems.map((stem) => ({
       id: stem.id,
       peaks: computeBufferPeaks(stem.buffer, bucketCount),

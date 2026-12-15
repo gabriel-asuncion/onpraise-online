@@ -7,7 +7,7 @@ import { useEngine } from "../../context/EngineContext";
 import PageSkeleton from '../../../components/PageSkeleton';
 import { getOfflineSong } from "../../../lib/offline-db";
 import { resolveSongAudioStems, type StoredAudioStem } from "../../../lib/offline-audio";
-import { getSavedAudioSource, refreshSavedAudioSource, resolveEffectiveAudioSource, saveAudioSourcePreference, type AudioSourceMode } from "../../../lib/audio-source-preference";
+import { shouldUseLocalStems, getSavedAudioSource, refreshSavedAudioSource, resolveEffectiveAudioSource, saveAudioSourcePreference, type AudioSourceMode } from "../../../lib/audio-source-preference";
 import { groupStemSlots, type StemSlot } from "../../../lib/stem-slots";
 import { useOnlineStatus } from "../../context/NetworkContext";
 import { useMultitrackEngine } from "../../../hooks/useMultitrackEngine";
@@ -519,13 +519,17 @@ export default function SoloPracticeRoomPage() {
     playingSectionsRef.current = sectionsRef.current;
     const sectionIndex = currentSectionIndexRef.current;
     const songForStart = activeSongRef.current;
-    const exactBeat = explicitScrubBeat;
+    const exactBeat = explicitScrubBeat ?? (
+      sectionIndex === 0
+        ? getYoutubeStartBeat(songForStart?.tempo || 75, songForStart?.youtube_sync_offset_ms || 0)
+        : null
+    );
     const sectionStartBeat = beatMapRef.current.sectionStartBeats[sectionIndex] || 0;
     const beatDurationMs = 60000 / (songForStart?.tempo || 75);
     setExplicitScrubBeat(null);
 
     if (activeYtSource) {
-      const offsetMs = sectionIndex === 0 ? 0 : songForStart?.youtube_sync_offset_ms || 0;
+      const offsetMs = songForStart?.youtube_sync_offset_ms || 0;
       const expectedYoutubeTime = exactBeat !== null
         ? getYoutubeTimeForTimeline(exactBeat, 0, songForStart?.tempo || 75, offsetMs)
         : sectionIndex === 0
@@ -725,9 +729,7 @@ export default function SoloPracticeRoomPage() {
       const actualYoutubeTime = currentTimeSeconds;
       const audioTime = audioContext.currentTime;
       const globalTime = getGlobalTime();
-      const offsetMs = pendingStart.sectionIndex === 0 && pendingStart.exactBeat == null
-        ? 0
-        : song.youtube_sync_offset_ms || 0;
+      const offsetMs = song.youtube_sync_offset_ms || 0;
       const beatDurationMs = 60000 / (song.tempo || 75);
       const sectionStartBeat = beatMapRef.current.sectionStartBeats[pendingStart.sectionIndex] || 0;
 
@@ -793,7 +795,7 @@ export default function SoloPracticeRoomPage() {
     const theoreticalYoutubeTimeMs =
       sectionStartBeat * beatDurationMs +
       elapsedTimelineMs +
-      (mode === "start" && sectionIndex === 0 ? 0 : song.youtube_sync_offset_ms || 0);
+      (song.youtube_sync_offset_ms || 0);
     const expectedYoutubeTime = Math.max(0, theoreticalYoutubeTimeMs / 1000);
 
     try {
@@ -885,9 +887,7 @@ export default function SoloPracticeRoomPage() {
     audioAnchor?: { audioTime: number; absoluteBeat: number }
   ) {
     mediaSyncOffsetMsRef.current =
-      (isInitialStart || youtubeSyncMode === "start") && targetSectionIdx === 0
-        ? 0
-        : activeSongRef.current?.youtube_sync_offset_ms || 0;
+      activeSongRef.current?.youtube_sync_offset_ms || 0;
     playingTrackIndexRef.current = 0;
     setPlayingTrackIndex(0);
     playingSongRef.current = activeSongRef.current;
@@ -907,7 +907,7 @@ export default function SoloPracticeRoomPage() {
           const timeUntilJumpMs = jumpTime - getGlobalTime();
           const absoluteHardwareTimeAtJump = audioCtx.currentTime + (timeUntilJumpMs / 1000);
           const sectionStartBeat = beatMapRef.current.sectionStartBeats[targetSectionIdx] || 0;
-          const targetAbsoluteBeat = exactStartBeat ?? sectionStartBeat;
+          const targetAbsoluteBeat = sectionStartBeat;
           audioContextStartTimeRef.current = absoluteHardwareTimeAtJump - (targetAbsoluteBeat * beatSpeedSecs);
         }
         if (audioSourceRef.current === "local" && isPlayingRef.current && activeSongRef.current) {
@@ -916,9 +916,7 @@ export default function SoloPracticeRoomPage() {
           const now = getGlobalTime();
           const startAt = Math.max(audioCtx.currentTime + 0.025, audioCtx.currentTime + ((jumpTime - now) / 1000));
           const sectionStartBeat = beatMapRef.current.sectionStartBeats[targetSectionIdx] || 0;
-          const localOffsetMs = isInitialStart && targetSectionIdx === 0
-            ? 0
-            : Math.max(0, song.youtube_sync_offset_ms || 0);
+          const localOffsetMs = Math.max(0, song.youtube_sync_offset_ms || 0);
           const elapsedMs = isInitialStart
             ? (exactStartBeat !== undefined && exactStartBeat !== null
                 ? (exactStartBeat - sectionStartBeat) * beatSpeedSecs * 1000
@@ -960,8 +958,8 @@ export default function SoloPracticeRoomPage() {
     lastAudioBeatRef.current = audioAnchor
       ? (audioAnchor.absoluteBeat >= -0.06 && audioAnchor.absoluteBeat <= 0.08
           ? 0
-          : Math.max(0, Math.ceil((audioAnchor.absoluteBeat - 0.0001) / beatUnit)) * beatUnit)
-      : Math.max(0, Math.ceil((exactBeat - 0.0001) / beatUnit)) * beatUnit;
+          : Math.ceil((audioAnchor.absoluteBeat - 0.0001) / beatUnit) * beatUnit)
+      : Math.ceil((exactBeat - 0.0001) / beatUnit) * beatUnit;
     setTracksPlayheadBeat(isPlayingRef.current
       ? exactBeat + (getGlobalTime() - jumpTime) / beatDurationMs
       : exactBeat);
@@ -1450,7 +1448,7 @@ export default function SoloPracticeRoomPage() {
         })), controller.signal) && !controller.signal.aborted) {
           throw new Error("Local audio loading was interrupted.");
         }
-        if (!controller.signal.aborted && savedAudioSourceRef.current === "local" && audioSourceRef.current !== "local") {
+        if (!controller.signal.aborted && shouldUseLocalStems(realUserId, savedAudioSourceRef.current) && audioSourceRef.current !== "local") {
           applyEffectiveSource("local");
         }
       } else if (audioSourceRef.current === "local" && isOnline) {
@@ -1766,6 +1764,7 @@ export default function SoloPracticeRoomPage() {
                 handleSectionInteractiveSelection(secIdx, undefined, targetAbsoluteBeat);
               }}            />
           ) : isTracksMode ? (            <TracksView
+            isStemsLoading={isStemsLoading}
               midiZoomSteps={midiZoomSteps}
               activeSong={activeSong}
               sections={sections}
@@ -1844,6 +1843,7 @@ export default function SoloPracticeRoomPage() {
       )}
 
       <SettingsModal
+        loadedStems={storedStems}
         audioSource={audioSource} onAudioSourceChange={selectAudioSource} isOnline={isOnline} openNoConnectionModal={openNoConnectionModal}
         multitrack={multitrack} songId={activeSong?.id} songTitle={activeSong?.title} userId={realUserId}
         onStemsChanged={setStoredStems}

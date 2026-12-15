@@ -35,6 +35,15 @@ export function getSavedAudioSource(userId: string | null | undefined): AudioSou
   return parseSource(localStorage.getItem(storageKey(userId))) ?? "youtube";
 }
 
+export function hasExplicitAudioSource(userId: string | null | undefined): boolean {
+  if (!userId?.trim() || typeof localStorage === "undefined") return false;
+  return parseSource(localStorage.getItem(storageKey(userId))) !== null;
+}
+
+export function shouldUseLocalStems(userId: string | null | undefined, savedSource: AudioSourceMode): boolean {
+  return savedSource === "local" || !hasExplicitAudioSource(userId);
+}
+
 export function resolveEffectiveAudioSource(savedSource: AudioSourceMode, isOnline: boolean): AudioSourceMode {
   return isOnline ? savedSource : "local";
 }

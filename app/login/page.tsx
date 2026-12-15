@@ -13,6 +13,7 @@ import { useOnlineStatus } from '../context/NetworkContext';
 import PwaInstallPrompt from '../../components/PwaInstallPrompt';
 import { getOAuthCallbackUrl } from '../../lib/app-url';
 import { isNativeApp } from '../../lib/native-platform';
+import { Browser } from '@capacitor/browser';
 
 // ✅ SURGICAL FIX: Force the Lottie Player to only load on the client side (browser)
 const Player = dynamic(
@@ -227,7 +228,13 @@ export default function LoginPage() {
         },
       });
       if (error) throw error;
-      if (isNativeApp() && data.url) window.location.assign(data.url);
+      if (isNativeApp() && data.url) {
+        await Browser.open({
+          url: data.url,
+          presentationStyle: "popover",
+          toolbarColor: "#09090B",
+        });
+      }
     } catch (error) {
       console.error("Google sign-in could not be started.", error);
       setAuthRoutingError("Google sign-in could not be started. Please try again.");
@@ -241,7 +248,7 @@ export default function LoginPage() {
       desc: "Realtime sets, connected bands, and zero paper. No pressure, just presence.",
       graphics: (
         // ✅ SURGICAL FIX: Bound the container to bottom-[250px] so it never touches the text below it
-        <div className="absolute top-0 left-0 w-full bottom-[180px] md:bottom-[220px] flex items-center justify-center pt-8 md:pt-12 pointer-events-none">
+        <div className="absolute inset-x-0 top-[10%] bottom-[30%] flex items-center justify-center pointer-events-none">
           {/* Main Eyed Blobs (Snappy & Morphing) */}
           <Blob color="#2563EB" w="110px" hasEyes animClass="animate-dart-x" delay="-1s" top="15%" left="15%" />
           <Blob color="#60A5FA" w="90px" hasEyes animClass="animate-morph-squish" delay="-3s" top="35%" right="20%" />
@@ -261,7 +268,7 @@ export default function LoginPage() {
       title: "Perfectly timed.",
       desc: "Sample-accurate metronomes and vocal cues locked to your band's flow.",
       graphics: (
-        <div className="absolute top-0 left-0 w-full bottom-[180px] md:bottom-[220px] flex items-center justify-center pt-8 md:pt-12 pointer-events-none">
+        <div className="absolute inset-x-0 top-[10%] bottom-[30%] flex items-center justify-center pointer-events-none">
           {/* Main Eyed Blobs */}
           <Blob color="#EF4444" w="120px" hasEyes animClass="animate-dart-y" delay="-2s" top="10%" right="18%" />
           <Blob color="#FCA5A5" w="80px" hasEyes animClass="animate-pulse-ghost" delay="-4s" top="40%" left="22%" />
@@ -281,7 +288,7 @@ export default function LoginPage() {
       title: "Build your set.",
       desc: "Arrange songs, map sections, and transpose keys on the fly. Total control.",
       graphics: (
-        <div className="absolute top-0 left-0 w-full bottom-[180px] md:bottom-[220px] flex items-center justify-center pt-8 md:pt-12 pointer-events-none">
+        <div className="absolute inset-x-0 top-[10%] bottom-[30%] flex items-center justify-center pointer-events-none">
           {/* Main Eyed Blobs */}
           <Blob color="#F59E0B" w="100px" hasEyes animClass="animate-morph-squish" delay="0s" top="35%" left="18%" />
           {/* Scatter Cluster */}
@@ -301,7 +308,7 @@ export default function LoginPage() {
       title: "Ready to play.",
       desc: "Join your team's workspace and perform with absolute confidence.",
       graphics: (
-        <div className="absolute top-0 left-0 w-full bottom-[180px] md:bottom-[220px] flex items-center justify-center pt-8 md:pt-12 pointer-events-none">
+        <div className="absolute inset-x-0 top-[10%] bottom-[30%] flex items-center justify-center pointer-events-none">
           {/* Main Eyed Blobs */}
           <Blob color="#A855F7" w="110px" hasEyes animClass="animate-float-spin" delay="-3s" top="25%" right="15%" />
           <Blob color="#C084FC" w="85px" hasEyes animClass="animate-dart-y" delay="-1s" top="40%" left="15%" />
@@ -342,7 +349,7 @@ export default function LoginPage() {
   if (isResolvingAccount) return <LoginLoading />;
 
   return (
-    <main className="relative flex min-h-[100svh] min-h-[100dvh] w-full flex-col overflow-x-hidden bg-white pointer-events-none">
+    <main className="relative flex h-[100svh] h-[100dvh] min-h-0 w-full flex-col overflow-hidden bg-white pointer-events-none">
       
       {/* ======================================================= */}
       {/* ✅ SURGICAL ADDITION: THE ANIMATION BANK MASSIVE UPGRADE  */}
@@ -439,7 +446,7 @@ export default function LoginPage() {
       `}} />
 
       {/* DYNAMIC PROGRESS DOTS */}
-      <div className="absolute top-0 left-0 w-full z-50 flex items-center justify-center pt-[calc(env(safe-area-inset-top)+1.5rem)] pb-4">
+      <div className="absolute top-0 left-0 w-full z-50 flex items-center justify-center pt-[calc(env(safe-area-inset-top)+1rem)] pb-3">
         <div className="flex items-center gap-2 bg-white/50 backdrop-blur-md px-3 py-1.5 rounded-full shadow-sm">
           {slides.map((_, idx) => {
             const isActive = activeSlide === idx || (activeSlide === slides.length && idx === 0);
@@ -456,7 +463,7 @@ export default function LoginPage() {
       </div>
 
       {/* CAROUSEL TRACK */}
-      <div className="relative h-[65svh] min-h-[360px] max-h-[720px] w-full flex-none supports-[height:65dvh]:h-[65dvh]">
+      <div className="relative min-h-0 w-full flex-1 overflow-hidden">
         <div 
           className="flex h-full w-full items-center"
           style={{
@@ -467,11 +474,11 @@ export default function LoginPage() {
           {extendedSlides.map((slide, idx) => (
             <div key={idx} className="w-full h-full flex-shrink-0 relative overflow-hidden">
               {slide.graphics}
-              <div className="absolute bottom-[135px] md:bottom-[180px] left-0 w-full z-40 px-5 flex flex-col text-center">
-                <h1 className="text-4xl md:text-5xl font-black text-zinc-950 tracking-tighter leading-[1.1] mb-3 drop-shadow-sm">
+              <div className="absolute inset-x-0 bottom-4 z-40 px-5 text-center md:bottom-6">
+                <h1 className="mb-2 text-3xl font-black leading-[1.08] tracking-tighter text-zinc-950 drop-shadow-sm sm:text-4xl md:text-5xl">
                   {slide.title}
                 </h1>
-                <p className="text-[15px] font-bold text-zinc-500 max-w-[280px] mx-auto leading-relaxed">
+                <p className="mx-auto max-w-[320px] text-sm font-bold leading-relaxed text-zinc-500 sm:text-[15px]">
                   {slide.desc}
                 </p>
               </div>
@@ -482,7 +489,7 @@ export default function LoginPage() {
 
 
       {/* BUTTONS */}
-      <div className="relative z-50 flex w-full flex-col items-center justify-center px-6 pt-3 pb-[calc(env(safe-area-inset-bottom)+1.5rem)] pointer-events-auto">
+      <div className="relative z-50 flex w-full shrink-0 flex-col items-center justify-center border-t border-zinc-100 bg-white/95 px-5 pt-3 pb-[calc(env(safe-area-inset-bottom)+0.9rem)] backdrop-blur-md pointer-events-auto md:px-8 md:pb-[calc(env(safe-area-inset-bottom)+1.25rem)]">
         
         <div className="mb-3 w-full max-w-sm"><PwaInstallPrompt /></div>
         {authRoutingError && (
@@ -492,7 +499,7 @@ export default function LoginPage() {
         )}
         <button
           onClick={handleGoogleLogin}
-          className="w-full max-w-sm bg-white hover:bg-zinc-50 text-zinc-800 font-black text-sm uppercase tracking-wider py-4 px-4 rounded-2xl border border-zinc-200/80 shadow-[0_8px_30px_rgb(0,0,0,0.08)] transition-all active:scale-95 flex items-center justify-center gap-3 cursor-pointer"
+          className="flex w-full max-w-md cursor-pointer items-center justify-center gap-3 rounded-2xl border border-zinc-200/80 bg-white px-4 py-3.5 text-sm font-black uppercase tracking-wider text-zinc-800 shadow-[0_8px_30px_rgb(0,0,0,0.08)] transition-all hover:bg-zinc-50 active:scale-[0.98] sm:py-4"
         >
           <svg className="w-5 h-5" viewBox="0 0 24 24">
             <path fill="#4285F4" d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z" />

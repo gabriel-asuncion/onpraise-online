@@ -1,6 +1,7 @@
 import { useState, useEffect, useRef, useCallback, useSyncExternalStore } from "react";
 import { createClient } from "../../../../../utils/supabase/client";
 import { adjustLocalClickOffset } from "./midiInput";
+import { isNativeApp } from "../../../../../lib/native-platform";
 
 export const HARD_PAN_RIGHT_PREFERENCE_KEY = "wm_prefs_hardPanRight";
 const HARD_PAN_RIGHT_CHANGE_EVENT = "onpraise:hard-pan-right-change";
@@ -241,11 +242,13 @@ export function useLocalPreferences(userId: string | null | undefined = undefine
     const load = async () => {
       let saved = DEFAULT_PREFERENCES;
       let hasPendingLocalWrite = false;
+      let hasLocalCopy = false;
       if (currentUserId) {
         const localKey = `onpraise_playback_preferences:${currentUserId}`;
         const raw = localStorage.getItem(localKey);
         hasPendingLocalWrite = localStorage.getItem(`${localKey}:pending`) === "true";
         if (raw) {
+          hasLocalCopy = true;
           try { saved = parsePlaybackPreferences(JSON.parse(raw)); }
           catch (error) { console.error("Could not read cached playback preferences.", error); }
         } else {
@@ -261,7 +264,7 @@ export function useLocalPreferences(userId: string | null | undefined = undefine
         setIsClickGuideHardPannedRight, setMixerMutes, setMixerSolos,
       });
       localClickOffsetMsRef.current = saved.localClickOffsetMs;
-      if (isOnline && currentUserId && !hasPendingLocalWrite) {
+      if (isOnline && currentUserId && !hasPendingLocalWrite && !(isNativeApp() && hasLocalCopy)) {
         const result = await createClient()
           .from("user_control_preferences")
           .select("playback_preferences")
@@ -393,7 +396,7 @@ export function useLocalPreferences(userId: string | null | undefined = undefine
     if (currentUserId) {
       const localKey = `onpraise_playback_preferences:${currentUserId}`;
       localStorage.setItem(localKey, JSON.stringify(preferences));
-      if (!isOnline) localStorage.setItem(`${localKey}:pending`, "true");
+      localStorage.setItem(`${localKey}:pending`, "true");
     }
     if (!isOnline || !currentUserId) return;
     const timeout = window.setTimeout(() => {

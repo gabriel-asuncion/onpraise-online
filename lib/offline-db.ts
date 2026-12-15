@@ -1,5 +1,4 @@
 import type { ArrangementSection, SetlistTrackItem, SongRecord } from "../app/setlists/[id]/live/types/setlist.ts";
-import { clearNativeStems } from "./native-stems.ts";
 
 const DATABASE_NAME = "onpraise_offline_v1";
 const DATABASE_VERSION = 2;
@@ -189,5 +188,5 @@ export async function clearOfflineData(): Promise<void> {
     tx.objectStore("song_audio_stems").clear();
     return tx.objectStore("song_index").clear();
   });
-  await clearNativeStems();
+  // Downloaded native stems are owner-scoped and intentionally survive sign-out.
 }

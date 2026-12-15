@@ -1,0 +1,12 @@
+[
+  {
+    "relation": ["delegate_permission/common.handle_all_urls"],
+    "target": {
+      "namespace": "android_app",
+      "package_name": "online.onpraise.matrix",
+      "sha256_cert_fingerprints": [
+        "5C:B0:C0:77:F6:D1:56:97:41:E5:94:3A:E9:27:4E:99:03:F7:91:B3:8E:5C:2A:B9:7E:9E:C2:5D:AF:DA:5B:B8"
+      ]
+    }
+  }
+]

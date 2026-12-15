@@ -40,8 +40,11 @@ import {
 } from "../../../setlists/[id]/live/hooks/useYouTubeSync";
 import {
   saveAudioSourcePreference,
+  getSavedAudioSource,
+  shouldUseLocalStems,
   type AudioSourceMode,
 } from "../../../../lib/audio-source-preference";
+import { beginStemLoad, decodeStemsWithProgress, endStemLoad } from "../../../../lib/stem-load-progress";
 import { useMultitrackEngine } from "../../../../hooks/useMultitrackEngine";
 import type { DecodedStem } from "../../../../lib/multitrack-engine";
 import {
@@ -478,7 +481,14 @@ export default function SoloPlaylistPlayerPage() {
       setIsSettingsModalOpen(false);
     },
     [setIsSimplifiedMode, setIsTracksMode],
-  );  const [isChaptersModalOpen, setIsChaptersModalOpen] = useState(false);
+  );  useEffect(() => {
+    onStemsFoundRef.current = (songId) => {
+      if (songId !== activeSongRef.current?.id || !stemUserId || isPlayingRef.current) return;
+      if (shouldUseLocalStems(stemUserId, getSavedAudioSource(stemUserId))) selectSoloViewMode("tracks");
+    };
+    return () => { onStemsFoundRef.current = null; };
+  });
+  const [isChaptersModalOpen, setIsChaptersModalOpen] = useState(false);
   const [isStructureModalOpen, setIsStructureModalOpen] = useState(false);
   const [draggedSectionIndex, setDraggedSectionIndex] = useState<number | null>(
     null,
@@ -649,6 +659,7 @@ export default function SoloPlaylistPlayerPage() {
     decodedStems: DecodedStem[];
   };
   const preloadedStemsRef = useRef(new Map<string, PreloadedBundle>());
+  const onStemsFoundRef = useRef<((songId: string) => void) | null>(null);
   const [stemCacheGen, setStemCacheGen] = useState(0);
 
   const preloadSongStems = useCallback(
@@ -660,6 +671,8 @@ export default function SoloPlaylistPlayerPage() {
     ): Promise<PreloadedBundle | null> => {
       const existing = preloadedStemsRef.current.get(song.id);
       if (existing && existing.decodedStems.length > 0) return existing;
+      beginStemLoad(song.id);
+      try {
       const stems = await resolveSongAudioStems(
         userId,
         song.id,
@@ -669,12 +682,12 @@ export default function SoloPlaylistPlayerPage() {
         requestPermission,
       );
       if (signal?.aborted) return null;
+      if (stems.length > 0) onStemsFoundRef.current?.(song.id);
       const ctx = getLocalAudioContext();
       if (!ctx) return null;
       const decodedStems: DecodedStem[] =
         stems.length > 0
-          ? await Promise.all(
-              stems.map(async (stem) => ({
+          ? await decodeStemsWithProgress(song.id, stems, async (stem) => ({
                 id: stem.stemId,
                 buffer: await ctx.decodeAudioData(
                   await stem.blob.arrayBuffer(),
@@ -684,8 +697,7 @@ export default function SoloPlaylistPlayerPage() {
                 solo: false,
                 role: stem.role,
                 sourceVersion: stem.updatedAt,
-              })),
-            )
+              }))
           : [];
       if (signal?.aborted) return null;
       const bundle = { storedStems: stems, decodedStems };
@@ -697,6 +709,9 @@ export default function SoloPlaylistPlayerPage() {
         preloadedStemsRef.current.delete(oldest);
       }
       return bundle;
+      } finally {
+        endStemLoad(song.id);
+      }
     },
     [getLocalAudioContext],
   );
@@ -721,6 +736,14 @@ export default function SoloPlaylistPlayerPage() {
         if (bundle.decodedStems.length > 0) {
           loadDecoded(bundle.decodedStems);
           setStoredStems(bundle.storedStems);
+          if (
+            !isPlayingRef.current &&
+            audioSourceRef.current !== "local" &&
+            shouldUseLocalStems(stemUserId, getSavedAudioSource(stemUserId))
+          ) {
+            audioSourceRef.current = "local";
+            setAudioSource("local");
+          }
         } else {
           clearStems();
           setStoredStems([]);
@@ -935,9 +958,7 @@ export default function SoloPlaylistPlayerPage() {
       audioAnchor?: { audioTime: number; absoluteBeat: number },
     ) => {
       mediaSyncOffsetMsRef.current =
-        (isInitialStart || youtubeMode === "start") && sectionIndex === 0
-          ? 0
-          : activeSongRef.current?.youtube_sync_offset_ms || 0;
+        activeSongRef.current?.youtube_sync_offset_ms || 0;
       let targetSections = sectionsRef.current;
       let targetSong = activeSongRef.current;
       if (trackIndex !== currentTrackIndexRef.current) {
@@ -1038,6 +1059,10 @@ export default function SoloPlaylistPlayerPage() {
     ],
   );
 
+  const pendingStemStartRef = useRef(false);
+  const toggleSelfRef = useRef<() => void>(() => {});
+  const isStemsLoadingRef = useRef(false);
+  useEffect(() => { isStemsLoadingRef.current = isStemsLoading; }, [isStemsLoading]);
   const handleToggleFlowPlaybackState = useCallback(() => {
     initAudioContext();
     const ctx = getAudioContext();
@@ -1050,10 +1075,35 @@ export default function SoloPlaylistPlayerPage() {
       return;
     }
 
+    if (pendingStemStartRef.current) {
+      pendingStemStartRef.current = false;
+      return;
+    }
+    if (audioSourceRef.current === "local" && isStemsLoadingRef.current) {
+      // Hold the timeline until stems are decoded so audio and clock start together.
+      pendingStemStartRef.current = true;
+      const startedAt = Date.now();
+      const waitForStems = () => {
+        if (!pendingStemStartRef.current) return;
+        if (isStemsLoadingRef.current && Date.now() - startedAt < 60000) {
+          window.setTimeout(waitForStems, 100);
+          return;
+        }
+        pendingStemStartRef.current = false;
+        if (!isPlayingRef.current) toggleSelfRef.current();
+      };
+      waitForStems();
+      return;
+    }
+
     const song = activeSongRef.current;
     if (!song) return;
 
-    const startBeat = explicitScrubBeat;
+    const startBeat = explicitScrubBeat ?? (
+      currentSectionIndexRef.current === 0
+        ? getYoutubeStartBeat(song.tempo || 75, song.youtube_sync_offset_ms || 0)
+        : null
+    );
     setExplicitScrubBeat(null);
 
     const sectionStartBeat =
@@ -1082,6 +1132,8 @@ export default function SoloPlaylistPlayerPage() {
     getGlobalTime,
     initAudioContext,
   ]);
+
+  useEffect(() => { toggleSelfRef.current = handleToggleFlowPlaybackState; }, [handleToggleFlowPlaybackState]);
 
   useEffect(() => {
     if (loading || tracksList.length === 0) return;
@@ -1451,8 +1503,7 @@ export default function SoloPlaylistPlayerPage() {
         sourceGlobalTime: songStartGlobalTime,
       };
       lastAudioBeatRef.current =
-        Math.max(0, Math.ceil((targetAbsoluteBeat - 0.0001) / beatUnit)) *
-        beatUnit;
+        Math.ceil((targetAbsoluteBeat - 0.0001) / beatUnit) * beatUnit;
       lastBeatRef.current = 0;
       lastVisualBeatRef.current = 0;
     },
@@ -2058,6 +2109,7 @@ export default function SoloPlaylistPlayerPage() {
       ) : isTracksMode ? (
         <div className="flex-1 flex flex-col w-full h-full relative overflow-hidden bg-[#09090b]">
           <TracksView
+            isStemsLoading={isStemsLoading}
             midiZoomSteps={midiZoomSteps}
             activeSong={activeSong}
             sections={sections}
@@ -2136,6 +2188,7 @@ export default function SoloPlaylistPlayerPage() {
 
       {/* SETTINGS & STAGE MIXER MODAL */}
       <SettingsModal
+        loadedStems={storedStems}
         isSoloMode={true}
         audioSource={audioSource}
         onAudioSourceChange={(next) => {

@@ -3,12 +3,14 @@
 import { useEffect } from "react";
 import { useRouter } from "next/navigation";
 import { App } from "@capacitor/app";
+import { Browser } from "@capacitor/browser";
 import { KeepAwake } from "@capacitor-community/keep-awake";
 import { SplashScreen } from "@capacitor/splash-screen";
 import { StatusBar, Style } from "@capacitor/status-bar";
 import { CapacitorUpdater } from "@capgo/capacitor-updater";
 import { OtaUpdatePrompt } from "./OtaUpdatePrompt";
 import { isNativeApp } from "../lib/native-platform";
+import { cleanupStaleNativeDownloads } from "../lib/native-stems";
 import { isNativePlaybackActive, NATIVE_PLAYBACK_EVENT } from "../lib/native-playback";
 import { createClient } from "../utils/supabase/client";
 
@@ -18,6 +20,7 @@ export default function CapacitorBootstrap() {
   useEffect(() => {
     if (!isNativeApp()) return;
     let disposed = false;
+    void cleanupStaleNativeDownloads().catch(() => undefined);
 
     const configureNativeUi = async () => {
       try {
@@ -42,10 +45,23 @@ export default function CapacitorBootstrap() {
     });
     const handleAppUrl = async (url: string) => {
       const parsed = new URL(url);
-      if (parsed.hostname !== "auth-callback") return;
+      const isNativeCallback = parsed.protocol === "onpraise:" &&
+        parsed.hostname === "auth-callback";
+      const isVerifiedWebCallback = parsed.protocol === "https:" &&
+        parsed.hostname === "onpraise-online.vercel.app" &&
+        parsed.pathname === "/auth/callback" &&
+        parsed.searchParams.get("native") === "1";
+      if (!isNativeCallback && !isVerifiedWebCallback) return;
+      await Browser.close().catch(() => undefined);
       const supabase = createClient();
       const code = parsed.searchParams.get("code");
       const invite = parsed.searchParams.get("invite");
+      const authError = parsed.searchParams.get("error_description") ?? parsed.searchParams.get("error");
+      if (authError) {
+        console.error("Native OAuth sign-in returned an error.", authError);
+        router.replace(`/login?auth_error=${encodeURIComponent(authError)}`);
+        return;
+      }
       if (!code) {
         console.error("Native OAuth callback did not include an authorization code.");
         router.replace("/login?auth_error=callback");

@@ -135,7 +135,7 @@ export function LiveHeader({
     if (typeof document !== 'undefined') {
       const isDesktop = window.innerWidth >= 768;
       if (isDesktop) {
-        document.documentElement.style.setProperty('--stage-bottom-offset', '0px');
+        document.documentElement.style.setProperty('--stage-bottom-offset', 'calc(4.75rem + env(safe-area-inset-bottom))');
       } else {
         const offset = isNavVisible ? 'calc(8.5rem + env(safe-area-inset-bottom))' : 'calc(4.5rem + env(safe-area-inset-bottom))';
         document.documentElement.style.setProperty('--stage-bottom-offset', offset);

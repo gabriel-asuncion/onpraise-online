@@ -1,11 +1,13 @@
-import React, { useEffect, useRef, useState, useMemo } from "react";
+import React, { useEffect, useRef, useState, useMemo, type ReactElement } from "react";
 import { CompiledSectionToken, ArrangementSection, SongRecord } from "../types/setlist";
 import { MemoizedLyricLine } from "./MemoizedLyricLine";
 import type { StoredAudioStem } from "../../../../../lib/offline-audio";
 import { groupStemSlots, type StemSlot } from "../../../../../lib/stem-slots";
+import { useStemLoadProgress } from "../../../../../lib/stem-load-progress";
 import type { StemWaveform } from "../../../../../lib/multitrack-engine";
 
 interface TracksViewProps {
+  isStemsLoading?: boolean;
   activeSong: SongRecord | null;
   sections: ArrangementSection[];
   songAst: CompiledSectionToken[];
@@ -100,31 +102,38 @@ const STEM_LANE_STYLES: ReadonlyArray<{
   },
 ];
 
-function StemWaveformSvg({ peaks, color }: { peaks: number[]; color: string }) {
-  if (!peaks.length) return null;
-  const w = 1000;
-  const h = 44;
-  const mid = h / 2;
-  const step = w / peaks.length;
-  const topPoints: string[] = [];
-  const bottomPoints: string[] = [];
+const WAVE_BAR_STEP = 5;
+const WAVE_MAX_BARS = 2400;
 
-  for (let i = 0; i < peaks.length; i++) {
-    const x = (i + 0.5) * step;
-    const amp = Math.max(1.2, peaks[i] * (mid - 3));
-    topPoints.push(`${x.toFixed(1)},${(mid - amp).toFixed(1)}`);
-    bottomPoints.unshift(`${x.toFixed(1)},${(mid + amp).toFixed(1)}`);
-  }
+function StemWaveformSvg({ peaks, color, widthPx }: { peaks: number[]; color: string; widthPx: number }) {
+  const barCount = Math.max(8, Math.min(peaks.length, WAVE_MAX_BARS, Math.floor(widthPx / WAVE_BAR_STEP)));
+  const d = useMemo(() => {
+    if (!peaks.length) return "";
+    const h = 44;
+    const mid = h / 2;
+    const barWidth = WAVE_BAR_STEP * 0.55;
+    let path = "";
+    for (let i = 0; i < barCount; i++) {
+      const from = Math.floor((i * peaks.length) / barCount);
+      const to = Math.max(from + 1, Math.floor(((i + 1) * peaks.length) / barCount));
+      let peak = 0;
+      for (let j = from; j < to; j++) peak = Math.max(peak, peaks[j] ?? 0);
+      const amp = Math.max(barWidth / 2, peak * (mid - 2));
+      const x = i * WAVE_BAR_STEP + (WAVE_BAR_STEP - barWidth) / 2;
+      path += `M${x.toFixed(2)} ${(mid - amp).toFixed(2)}h${barWidth.toFixed(2)}v${(amp * 2).toFixed(2)}h${(-barWidth).toFixed(2)}z`;
+    }
+    return path;
+  }, [peaks, barCount]);
 
+  if (!d) return null;
   return (
     <svg
-      viewBox={`0 0 ${w} ${h}`}
+      viewBox={`0 0 ${barCount * WAVE_BAR_STEP} 44`}
       preserveAspectRatio="none"
       className="h-full w-full pointer-events-none"
       aria-hidden="true"
     >
-      <line x1="0" y1={mid} x2={w} y2={mid} stroke={color} strokeOpacity="0.25" strokeWidth="1" />
-      <polygon points={`${topPoints.join(" ")} ${bottomPoints.join(" ")}`} fill={color} fillOpacity="0.75" />
+      <path d={d} fill={color} fillOpacity="0.9" />
     </svg>
   );
 }
@@ -146,7 +155,7 @@ export function TracksView(props: TracksViewProps) {
     activeSectionIndex, queuedSectionIndex, activeLineIndex, playheadBeat, isPlaying, tempo, showChords, lyricsFontSize,
     lineSpacing, chordFormat, activeDisplayKey, handleSectionInteractiveSelection, isMD, midiZoomSteps = 0,
     audioSource = "youtube", storedStems = [], stemMixes = [], stemWaveforms = [],
-    onToggleStemMute, onToggleStemSolo,
+    onToggleStemMute, onToggleStemSolo, isStemsLoading = false,
   } = props;
 
   const containerRef = useRef<HTMLDivElement>(null);
@@ -156,6 +165,8 @@ export function TracksView(props: TracksViewProps) {
   const [pixelsPerBeat, setPixelsPerBeat] = useState(40);
   const lastMidiZoomRef = useRef(0);
   const [visualActiveIndex, setVisualActiveIndex] = useState(0);
+  const [lyricsHidden, setLyricsHidden] = useState(false);
+  const loadProgress = useStemLoadProgress(activeSong?.id);
 
   // 1. Responsive Zoom & Offset Calculation
   const offsetMs = activeSong?.youtube_sync_offset_ms || 0;
@@ -370,7 +381,43 @@ export function TracksView(props: TracksViewProps) {
       style={{ paddingBottom: 'var(--stage-bottom-offset, 0px)' }}
     >
       {/* --- TELEPROMPTER LYRIC GLIDER --- */}
-      <div className="flex-1 flex flex-col justify-center px-4 md:px-8 relative z-10 overflow-hidden min-h-[120px] max-h-[45dvh] md:max-h-none">
+      {(loadProgress || isStemsLoading) && (
+        <div className="absolute inset-0 z-[60] flex items-center justify-center bg-[#09090b]/95 backdrop-blur-sm">
+          <div className="flex w-[min(86%,340px)] flex-col items-center gap-4 text-center">
+            <span className="h-12 w-12 animate-spin rounded-full border-4 border-white/15 border-t-primary" />
+            <div className="text-xs font-black uppercase tracking-widest text-white">
+              {loadProgress && loadProgress.total > 0 ? `Loading stems ${loadProgress.done}/${loadProgress.total}` : "Preparing stem audio…"}
+            </div>
+            <div className="h-2 w-full overflow-hidden rounded-full bg-white/10">
+              <div
+                className={`h-full rounded-full bg-primary transition-[width] duration-300 ${loadProgress && loadProgress.total > 0 ? "" : "w-1/3 animate-pulse"}`}
+                style={loadProgress && loadProgress.total > 0 ? { width: `${Math.max(6, (loadProgress.done / loadProgress.total) * 100)}%` } : undefined}
+              />
+            </div>
+          </div>
+        </div>
+      )}
+      {!lyricsHidden && !isPlaying && (
+        <button
+          type="button"
+          aria-label="Hide lyrics"
+          onClick={() => setLyricsHidden(true)}
+          className="absolute left-1/2 top-1 z-50 -translate-x-1/2 flex h-8 w-12 items-center justify-center rounded-full border border-white/10 bg-[#18181b]/85 text-white shadow-xl backdrop-blur-md cursor-pointer"
+        >
+          <span className="material-symbols-outlined text-[22px]">keyboard_arrow_up</span>
+        </button>
+      )}
+      {lyricsHidden ? (
+        <button
+          type="button"
+          aria-label="Show lyrics"
+          onClick={() => setLyricsHidden(false)}
+          className="absolute left-1/2 top-1 z-50 -translate-x-1/2 flex h-8 w-12 items-center justify-center rounded-full border border-white/10 bg-[#18181b]/85 text-white shadow-xl backdrop-blur-md cursor-pointer"
+        >
+          <span className="material-symbols-outlined text-[22px]">keyboard_arrow_down</span>
+        </button>
+      ) : (
+      <div className="flex-1 flex flex-col justify-center px-4 md:px-8 relative z-10 overflow-hidden min-h-[96px] max-h-[40dvh] md:max-h-none">
         <div className="w-full max-w-4xl mx-auto h-[240px] md:h-[320px] relative flex items-center justify-center pointer-events-none transform scale-90 md:scale-100">
 
           {flatLines.map((item, idx) => {
@@ -434,6 +481,7 @@ export function TracksView(props: TracksViewProps) {
           })}
         </div>
       </div>
+      )}
 
       {(() => {
         const groupedStems = groupStemSlots(storedStems);
@@ -447,14 +495,14 @@ export function TracksView(props: TracksViewProps) {
           : [];
         const hasStemLanes = activeStemLanes.length > 0;
         const secPerBeat = 60 / (tempo || 75);
-        const ribbonHeight = hasStemLanes ? Math.min(340, 88 + activeStemLanes.length * 42) : 120;
+        const ribbonHeight = 120;
 
         return (
           <>
             {/* --- TIMELINE RIBBON & MULTI-LANE STEMS --- */}
             <div
-              className="bg-[#18181b] border-y border-[#27272a] shadow-[0_0_40px_rgba(0,0,0,0.5)] shrink-0 relative flex flex-col transition-[height] duration-200"
-              style={{ height: `${ribbonHeight}px` }}
+              className={`bg-[#18181b] border-y border-[#27272a] shadow-[0_0_40px_rgba(0,0,0,0.5)] relative flex flex-col ${hasStemLanes ? "flex-1 min-h-[150px]" : "shrink-0"}`}
+              style={hasStemLanes ? undefined : { height: `${ribbonHeight}px` }}
             >
               {/* LEFT LANE HEADERS (when multi-lane stems are active) */}
               {hasStemLanes && (
@@ -462,12 +510,12 @@ export function TracksView(props: TracksViewProps) {
                   <div className="h-[56px] shrink-0 border-b border-white/10 px-2.5 flex items-center">
                     <span className="text-[9px] font-black uppercase tracking-widest text-zinc-400">Sections</span>
                   </div>
-                  <div className="flex-1 overflow-y-auto custom-scrollbar divide-y divide-white/5">
+                  <div className="flex-1 min-h-0 flex flex-col divide-y divide-white/5">
                     {activeStemLanes.map((lane) => {
                       const isMuted = lane.mix?.muted ?? false;
                       const isSoloed = lane.mix?.solo ?? false;
                       return (
-                        <div key={lane.slot} className="h-[42px] px-2 flex items-center justify-between gap-1 bg-[#141418]">
+                        <div key={lane.slot} className="flex-1 min-h-0 px-2 flex items-center justify-between gap-1 bg-[#141418]">
                           <div className="flex items-center gap-1.5 min-w-0">
                             <span className="w-1.5 h-5 rounded-full shrink-0" style={{ backgroundColor: lane.accent }} />
                             <span className={`text-[10px] font-black uppercase tracking-wider truncate ${lane.badgeText}`}>
@@ -625,7 +673,7 @@ export function TracksView(props: TracksViewProps) {
                         const stemWidthPx = Math.max(12, (stemDurationSecs / secPerBeat) * pixelsPerBeat);
                         const isMuted = lane.mix?.muted ?? false;
                         return (
-                          <div key={`lane-track-${lane.slot}`} className="h-[42px] relative bg-[#111114]/70">
+                          <div key={`lane-track-${lane.slot}`} className="flex-1 min-h-0 relative bg-[#111114]/70">
                             <div
                               className={`absolute top-1 bottom-1 rounded-md overflow-hidden border transition-opacity ${isMuted ? "opacity-35" : "opacity-95"}`}
                               style={{
@@ -639,7 +687,7 @@ export function TracksView(props: TracksViewProps) {
                                 {lane.stem?.fileName}
                               </div>
                               {lane.waveform && (
-                                <StemWaveformSvg peaks={lane.waveform.peaks} color={lane.waveColor} />
+                                <StemWaveformSvg peaks={lane.waveform.peaks} color={lane.waveColor} widthPx={stemWidthPx} />
                               )}
                             </div>
                           </div>
@@ -652,7 +700,7 @@ export function TracksView(props: TracksViewProps) {
             </div>
 
             {/* ✅ ZOOM CONTROLS */}
-            <div className="absolute right-4 bottom-6 z-50 flex flex-col gap-1 bg-[#18181b]/80 backdrop-blur-md border border-white/10 p-1 rounded-lg shadow-xl">
+            <div className="absolute right-4 top-16 z-50 flex flex-col gap-1 bg-[#18181b]/80 backdrop-blur-md border border-white/10 p-1 rounded-lg shadow-xl">
               <button onClick={() => setPixelsPerBeat(p => Math.min(Math.max(200, (containerRef.current?.clientWidth || 0) / Math.max(1, totalCanvasBeats)), p + 10))} className="w-8 h-8 flex items-center justify-center text-white hover:bg-white/10 rounded cursor-pointer transition-colors"><span className="material-symbols-outlined text-[18px]">add</span></button>
               <button onClick={() => setPixelsPerBeat(p => Math.max((containerRef.current?.clientWidth || 0) / Math.max(1, totalCanvasBeats), p - 10))} className="w-8 h-8 flex items-center justify-center text-white hover:bg-white/10 rounded cursor-pointer transition-colors"><span className="material-symbols-outlined text-[18px]">remove</span></button>
             </div>

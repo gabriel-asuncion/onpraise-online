@@ -1,5 +1,9 @@
 import { normalizeAudioName } from "./offline-audio";
 import { isAudioFileName, isInstrumentalAudioFile } from "./zip-audio";
+import { apiFetch } from "./api-url";
+import { Directory, Filesystem } from "@capacitor/filesystem";
+import { isNativeApp } from "./native-platform";
+import { setNativeTempPath } from "./stem-origin";
 
 export interface DriveStemFile {
   id: string;
@@ -39,7 +43,20 @@ function isSupportedStemAsset(file: DriveStemFile): boolean {
 
 async function parseDriveError(response: Response, fallback: string): Promise<string> {
   try {
-    const payload = (await response.json()) as { error?: { message?: string } };
+    const payload = (await response.json()) as {
+      error?: {
+        message?: string;
+        code?: number;
+        details?: Array<{ reason?: string }>;
+      };
+    };
+    const details = payload.error?.details ?? [];
+    if (
+      payload.error?.code === 403 &&
+      details.some((detail) => detail.reason === "ACCESS_DENIED")
+    ) {
+      return "Google Drive denied the configured API key. Enable the Google Drive API for the key's Google Cloud project, allow Drive API in the key's API restrictions, and share the stems folder with 'Anyone with the link'.";
+    }
     if (payload?.error?.message) return payload.error.message;
   } catch {
     // Ignore non-JSON error bodies
@@ -82,8 +99,53 @@ async function fetchDriveFolderChildren(
   return items;
 }
 
+function base64ToBytes(value: string): Uint8Array<ArrayBuffer> {
+  const binary = atob(value);
+  const bytes = new Uint8Array(binary.length);
+  for (let index = 0; index < binary.length; index++) bytes[index] = binary.charCodeAt(index);
+  return bytes;
+}
+
+async function readNativeFileInChunks(path: string): Promise<Blob> {
+  const chunks: Uint8Array<ArrayBuffer>[] = [];
+  await new Promise<void>((resolve, reject) => {
+    void Filesystem.readFileInChunks(
+      {
+        path,
+        directory: Directory.Data,
+        chunkSize: 256 * 1024,
+      },
+      (result, error) => {
+        if (error) {
+          reject(error);
+          return;
+        }
+        if (result === null || result.data === "") {
+          resolve();
+          return;
+        }
+        chunks.push(base64ToBytes(String(result.data)));
+      },
+    ).catch(reject);
+  });
+  return new Blob(chunks);
+}
+
 export async function listPublicDriveStems(signal?: AbortSignal): Promise<DriveStemFile[]> {
   const { apiKey, folderId } = getDriveConfig();
+  try {
+    const fallbackResponse = await apiFetch("/api/google-drive/stems", { signal });
+    if (fallbackResponse.ok) {
+      const payload = await fallbackResponse.json() as { files?: DriveStemFile[] };
+      if (Array.isArray(payload.files)) {
+        return payload.files.filter(isSupportedStemAsset).sort((a, b) => a.name.localeCompare(b.name));
+      }
+    }
+  } catch (error) {
+    if (signal?.aborted) throw error;
+    console.warn("Public Drive folder fallback could not be loaded; trying the Drive API.", error);
+  }
+
   const rootEntries = await fetchDriveFolderChildren(folderId, apiKey, signal);
   const collected: DriveStemFile[] = [];
   const subfolders: DriveStemFile[] = [];
@@ -154,9 +216,64 @@ export async function downloadPublicDriveStemFile(
   signal?: AbortSignal,
   onProgress?: (progress: DriveDownloadProgress) => void,
 ): Promise<File> {
-  const { apiKey } = getDriveConfig();
-  const params = new URLSearchParams({ alt: "media", key: apiKey });
-  const response = await fetch(`${DRIVE_API_BASE}/${encodeURIComponent(file.id)}?${params.toString()}`, { signal });
+  const params = new URLSearchParams({
+    id: file.id,
+    export: "download",
+    confirm: "t",
+  });
+  const downloadUrl = `https://drive.usercontent.google.com/download?${params.toString()}`;
+
+  if (isNativeApp()) {
+    const temporaryPath = `onpraise-downloads/${encodeURIComponent(file.id)}.download`;
+    let progressListener: Awaited<ReturnType<typeof Filesystem.addListener>> | null = null;
+    let keepTemporary = false;
+    try {
+      await Filesystem.mkdir({
+        path: "onpraise-downloads",
+        directory: Directory.Data,
+        recursive: true,
+      }).catch(() => undefined);
+      if (onProgress) {
+        progressListener = await Filesystem.addListener("progress", (progress) => {
+          if (progress.url !== downloadUrl) return;
+          onProgress({
+            loadedBytes: progress.bytes,
+            totalBytes: progress.contentLength > 0 ? progress.contentLength : null,
+            percent: progress.contentLength > 0
+              ? Math.min(100, Math.round((progress.bytes / progress.contentLength) * 100))
+              : null,
+          });
+        });
+      }
+      await Filesystem.downloadFile({
+        url: downloadUrl,
+        path: temporaryPath,
+        directory: Directory.Data,
+        recursive: true,
+        progress: Boolean(onProgress),
+      });
+      const blob = await readNativeFileInChunks(temporaryPath);
+      const signature = new Uint8Array(await blob.slice(0, 4).arrayBuffer());
+      if (signature.length < 4 || signature[0] !== 0x50 || signature[1] !== 0x4b) {
+        throw new Error(`Google Drive did not return a valid ZIP archive for "${file.name}".`);
+      }
+      onProgress?.({ loadedBytes: blob.size, totalBytes: blob.size, percent: 100 });
+      const zip = new File([blob], file.name, { type: file.mimeType || "application/zip" });
+      setNativeTempPath(zip, temporaryPath);
+      keepTemporary = true;
+      return zip;
+    } finally {
+      await progressListener?.remove();
+      if (!keepTemporary) {
+        await Filesystem.deleteFile({
+          path: temporaryPath,
+          directory: Directory.Data,
+        }).catch(() => undefined);
+      }
+    }
+  }
+
+  const response = await fetch(downloadUrl, { signal });
   if (!response.ok) {
     throw new Error(await parseDriveError(response, `Could not download "${file.name}" from Google Drive`));
   }

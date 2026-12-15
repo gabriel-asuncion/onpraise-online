@@ -5,6 +5,7 @@ import { compileTimelineBeatMap, formatPlaybackTime, getTimelineMeter, getTimeli
 import { clearEqualizerOutputs, clearQueuedMidiOutputs } from "../app/setlists/[id]/live/hooks/equalizer.ts";
 import { createFrequencyScene, createLightShowScene, LIGHT_SHOW_PRESETS, moveLightShowPreset, pickNextRandomPresetIndex, shouldShuffleLightShow, SMC_MATRIX_NOTES } from "../app/setlists/[id]/live/hooks/lightShowPresets.ts";
 import { startPlaybackWithSupplementaryAudio } from "../app/setlists/[id]/live/utils/playback-start.ts";
+import { shouldCorrectYoutubeDrift } from "../app/setlists/[id]/live/utils/youtube-drift.ts";
 import { loadSongSectionsBySongId } from "../app/setlists/[id]/live/utils/load-song-sections.ts";
 import { adjustMidiLineBeats, getMidiLaneIndex, getMidiScrubTime, getMidiSectionTimingValue } from "../app/songs/[id]/edit/midiTimeline.ts";
 import { findMidiConflicts, updateMidiBinding } from "../app/songs/[id]/edit/midiBindings.ts";
@@ -43,6 +44,15 @@ test("MIDI faders preserve 14-bit pitch-bend precision", () => {
   assert.equal(getMidiFaderValue("cc", new Uint8Array([0xb0, 7, 127])), 1);
   assert.equal(getMidiFaderValue("note", new Uint8Array([0x90, 7, 127])), 1);
   assert.equal(getMidiFaderValue("unknown", new Uint8Array([0x90, 7, 127])), null);
+});
+
+test("YouTube drift correction ignores transient jitter and requires persistent large drift", () => {
+  const state = { startedAt: 0, direction: 0, lastSeekAt: 0 };
+  assert.equal(shouldCorrectYoutubeDrift(state, 10.2, 10, 600), false);
+  assert.equal(shouldCorrectYoutubeDrift(state, 10.7, 10, 1200), false);
+  assert.equal(shouldCorrectYoutubeDrift(state, 10.7, 10, 3300), false);
+  assert.equal(shouldCorrectYoutubeDrift(state, 10.7, 10, 6200), true);
+  assert.equal(shouldCorrectYoutubeDrift(state, 10.7, 10, 7000), false);
 });
 
 test("shared MIDI loopback guard recognizes echoed output without blocking ordinary values", () => {
@@ -125,6 +135,8 @@ test("stopped timeline position handles pre-roll, line overrides, repeats and ta
   const position = (beat) => getTimelinePosition(beat, map.sectionStartBeats, map.totalBeats, sections, [2, 2], timings);
   assert.equal(getYoutubeStartBeat(120, 2000), -4);
   assert.equal(getYoutubeTimeForTimeline(-4, 0, 120, 2000), 0);
+  assert.equal(getYoutubeTimeForTimeline(-4, 1000, 120, 2000), 1);
+  assert.equal(getYoutubeTimeForTimeline(-4, 2000, 120, 2000), 2);
   assert.equal(formatPlaybackTime(0.25), "0:00.2");
   assert.equal(formatPlaybackTime(61.5), "1:01.5");
   assert.deepEqual(position(-4), { sectionIndex: 0, lineIndex: 0 });

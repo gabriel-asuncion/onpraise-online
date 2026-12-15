@@ -248,6 +248,7 @@ export default function TimelineArrangement({
   canUndo,
   onUndo,
 }: TimelineArrangementProps) {
+  const [isLyricPreviewHidden, setIsLyricPreviewHidden] = useState(false);
   const canvasRef = useRef<HTMLDivElement>(null);
   const viewportRef = useRef<HTMLDivElement>(null);
   const rulerViewportRef = useRef<HTMLDivElement>(null);
@@ -1183,7 +1184,7 @@ export default function TimelineArrangement({
     return CLIP_COLORS[hash % CLIP_COLORS.length];
   };
   const timelineToolbar = (
-    <div className="mb-2 flex h-9 items-center justify-between gap-2 rounded-lg border border-outline-variant/30 bg-surface-container-low px-2">
+    <div className="flex h-9 items-center justify-between gap-2 px-1">
       <div className="flex items-center gap-2">
         <button type="button" data-timeline-overlay onClick={() => { if (isSingleLaneView) setIsSingleLaneView(false); else onUndo(); }} disabled={!canUndo} aria-label="Undo timeline change" title="Undo timeline change" className="flex h-7 w-7 items-center justify-center rounded-md border border-outline-variant/30 bg-surface-container-high text-on-surface hover:bg-surface-bright disabled:cursor-not-allowed disabled:opacity-40">
           <span className="material-symbols-outlined !text-[18px]">undo</span>
@@ -1361,8 +1362,19 @@ export default function TimelineArrangement({
         }
       }}
     >
-      <div className="sticky top-0 z-40 -mx-1 space-y-2 border-b border-outline-variant/30 bg-surface/95 px-1 pt-1 shadow-sm backdrop-blur">
+      <div className="sticky top-0 z-40 relative -mx-1 space-y-2 border-b border-outline-variant/30 bg-surface/95 px-1 pt-1 shadow-sm backdrop-blur">
         {timelineToolbar}
+        <button
+          type="button"
+          data-timeline-overlay
+          onClick={() => setIsLyricPreviewHidden((hidden) => !hidden)}
+          aria-label={isLyricPreviewHidden ? "Show lyrics" : "Hide lyrics"}
+          title={isLyricPreviewHidden ? "Show lyrics" : "Hide lyrics"}
+          className="absolute left-1/2 top-1 z-50 flex h-7 w-10 -translate-x-1/2 items-center justify-center rounded-full border border-outline-variant/30 bg-surface-container-high text-on-surface shadow hover:bg-surface-bright"
+        >
+          <span className="material-symbols-outlined !text-[20px]">{isLyricPreviewHidden ? "keyboard_arrow_down" : "keyboard_arrow_up"}</span>
+        </button>
+        {!isLyricPreviewHidden && (
         <div data-timeline-overlay className="flex min-h-14 items-center gap-3 rounded-xl border border-outline-variant/30 border-l-4 border-l-primary bg-surface-container-low px-4 py-2 shadow-sm" aria-live="polite">
         {selectedCalloutId && (() => {
           const activeCallout = callouts.find((item) => item.id === selectedCalloutId);
@@ -1492,6 +1504,7 @@ export default function TimelineArrangement({
           <span className="text-xs font-medium text-on-surface-variant">No lyric at the current playback position.</span>
         ))}
         </div>
+        )}
 
         {/* ✅ DOCKED TIMELINE BAR RULER: Pinned to the sticky top section */}
         <div className="flex items-center overflow-hidden rounded-xl border border-outline-variant/30 bg-surface-container-low shadow-sm">

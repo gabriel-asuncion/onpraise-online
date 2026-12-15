@@ -1,0 +1,10 @@
+.next/
+out/
+android/
+node_modules/
+.git/
+.agents/
+*.apk
+*.aab
+*.zip
+tsconfig.tsbuildinfo

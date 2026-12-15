@@ -21,7 +21,8 @@ export default function GlobalHeader({ visible }: { visible: boolean }) {
   const pathname = usePathname();
   const { simulatedUserId } = useEngine();
   const [profile, setProfile] = useState<ProfileSummary | null>(null);
-  const pageLabel = pageLabels[pathname];
+  const normalizedPathname = pathname.replace(/\/+$/, "") || "/";
+  const pageLabel = pageLabels[normalizedPathname];
 
   useEffect(() => {
     if (!simulatedUserId) return;
