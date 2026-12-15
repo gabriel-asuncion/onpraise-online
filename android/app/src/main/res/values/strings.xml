@@ -1,7 +1,7 @@
 <?xml version='1.0' encoding='utf-8'?>
 <resources>
-    <string name="app_name">Worship Matrix</string>
-    <string name="title_activity_main">Worship Matrix</string>
+    <string name="app_name">OnPraise Online</string>
+    <string name="title_activity_main">OnPraise Online</string>
     <string name="package_name">online.onpraise.matrix</string>
     <string name="custom_url_scheme">online.onpraise.matrix</string>
 </resources>

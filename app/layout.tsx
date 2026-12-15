@@ -1,6 +1,7 @@
 import { EngineProvider } from "./context/EngineContext";
 import { NetworkProvider } from "./context/NetworkContext";
 import { MidiProvider } from "./context/MidiContext";
+import { OtaUpdateProvider } from "./context/OtaUpdateContext";
 import CapacitorBootstrap from "../components/CapacitorBootstrap";
 import ClientLayoutWrapper from "../components/ClientLayoutWrapper"; 
 import { SetlistInviteProvider } from "../components/SetlistInviteProvider";
@@ -100,14 +101,16 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
         <NetworkProvider>
         <EngineProvider>
           <MidiProvider>
-            <CapacitorBootstrap />
-          <SetlistInviteProvider>
-            <ClientLayoutWrapper>
-              {children}
-              {!isCapacitorBuild && <SpeedInsights />}
-              {!isCapacitorBuild && <Analytics />}
-            </ClientLayoutWrapper>
-          </SetlistInviteProvider>
+            <OtaUpdateProvider>
+              <CapacitorBootstrap />
+              <SetlistInviteProvider>
+                <ClientLayoutWrapper>
+                  {children}
+                  {!isCapacitorBuild && <SpeedInsights />}
+                  {!isCapacitorBuild && <Analytics />}
+                </ClientLayoutWrapper>
+              </SetlistInviteProvider>
+            </OtaUpdateProvider>
           </MidiProvider>
         </EngineProvider>
         </NetworkProvider>

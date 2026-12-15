@@ -7,7 +7,11 @@
     "build": "next build",
     "build:capacitor": "CAPACITOR_BUILD=1 next build",
     "cap:sync": "npm run build:capacitor && cap sync android",
+    "android:icons": "node scripts/generate-android-icons.mjs",
     "android:open": "cap open android",
+    "android:release": "npm run cap:sync && npm run android:icons && cd android && ./gradlew assembleRelease",
+    "ota:pack": "node scripts/ota-pack.mjs",
+    "ota:publish": "node scripts/ota-publish.mjs",
     "start": "next start",
     "test": "node --experimental-strip-types --test",
     "lint": "eslint"

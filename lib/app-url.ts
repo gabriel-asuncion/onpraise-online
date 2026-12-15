@@ -14,7 +14,11 @@ export function getPublicWebOrigin(): string {
 }
 
 export function getOAuthCallbackUrl(invite?: string | null): string {
-  const callback = new URL(`${getPublicWebOrigin()}/auth/callback`);
+  const origin =
+    !isNativeApp() && typeof window !== "undefined" && /^https?:$/.test(window.location.protocol)
+      ? window.location.origin
+      : getPublicWebOrigin();
+  const callback = new URL(`${origin}/auth/callback`);
   if (isNativeApp()) callback.searchParams.set("native", "1");
   if (invite) callback.searchParams.set("invite", invite);
   return callback.toString();

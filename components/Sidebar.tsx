@@ -5,6 +5,7 @@ import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { createClient } from "../utils/supabase/client";
 import { useEngine } from "../app/context/EngineContext";
+import { useOtaUpdate } from "../app/context/OtaUpdateContext";
 import PwaInstallPrompt from "./PwaInstallPrompt";
 import { clearOfflineData } from "../lib/offline-db";
 import { clearAuthSnapshot } from "../lib/offline-auth";
@@ -55,8 +56,22 @@ export default function Sidebar({ isNavVisible }: { isNavVisible: boolean }) {
   const router = useRouter(); 
   
   const { simulatedRole, simulatedUserId, userTeamId, primaryTeamId, secondaryTeamIds, switchWorkspace } = useEngine();
+  const {
+    isNative: isNativeAppShell,
+    isConfigured: isOtaConfigured,
+    webVersion,
+    nativeVersion,
+    status: otaStatus,
+    errorMessage: otaError,
+    manifest: otaManifest,
+    readyUpdate,
+    apkUpdate,
+    checkForUpdates,
+    applyUpdate,
+  } = useOtaUpdate();
 
   const [isAccountModalOpen, setIsAccountModalOpen] = useState(false);
+  const [showReleaseNotes, setShowReleaseNotes] = useState(false);
   const [activeProfile, setActiveProfile] = useState<UserProfile | null>(null);
   const [dateRange, setDateRange] = useState<DateRange | undefined>();
   const [isSavingSchedule, setIsSavingSchedule] = useState(false);
@@ -659,12 +674,13 @@ export default function Sidebar({ isNavVisible }: { isNavVisible: boolean }) {
 
       {/* ACCOUNT MODAL */}
       {isAccountModalOpen && (
-        <div className="fixed inset-0 bg-black/80 backdrop-blur-sm z-[200000] flex items-center justify-center p-4 select-none animate-in fade-in duration-150">
-          <div className="bg-surface-container rounded-xl md:rounded-[1.5rem] shadow-2xl border border-outline-variant w-full max-w-2xl p-4 relative grid grid-cols-1 md:grid-cols-2 gap-4 animate-in zoom-in-95 duration-350 max-h-[90vh] overflow-y-auto custom-scrollbar">
+        <div className="fixed inset-0 bg-black/80 backdrop-blur-sm z-[200000] flex items-center justify-center p-4 sm:p-6 select-none animate-in fade-in duration-150">
+          <div className="bg-surface-container rounded-xl md:rounded-[1.5rem] shadow-2xl border border-outline-variant w-full max-w-3xl lg:max-w-4xl p-5 sm:p-6 relative grid grid-cols-1 md:grid-cols-2 gap-6 animate-in zoom-in-95 duration-350 max-h-[90vh] overflow-y-auto overflow-x-hidden custom-scrollbar">
             <button 
               type="button" 
               onClick={() => setIsAccountModalOpen(false)}
-              className="absolute top-6 right-6 w-8 h-8 rounded-full bg-surface-container-high text-on-surface-variant text-xs font-bold border border-outline-variant flex items-center justify-center hover:text-on-surface hover:bg-surface-bright transition-colors z-50 cursor-pointer"
+              aria-label="Close account modal"
+              className="absolute top-4 right-4 sm:top-5 sm:right-5 w-8 h-8 rounded-full bg-surface-container-high text-on-surface-variant text-xs font-bold border border-outline-variant flex items-center justify-center hover:text-on-surface hover:bg-surface-bright transition-colors z-50 cursor-pointer"
             >
               ✕
             </button>
@@ -676,8 +692,8 @@ export default function Sidebar({ isNavVisible }: { isNavVisible: boolean }) {
               </div>
             ) : (
               <>
-                <div className="space-y-5 border-b md:border-b-0 md:border-r pb-6 md:pb-0 md:pr-6 border-outline-variant/30 flex flex-col justify-between">
-                  <div>
+                <div className="min-w-0 space-y-5 border-b md:border-b-0 md:border-r pb-6 md:pb-0 md:pr-6 border-outline-variant/30 flex flex-col justify-between">
+                  <div className="pr-10 md:pr-0">
                     <div className="flex items-center gap-4">
                       {activeProfile.avatar_url ? (
                         <img src={activeProfile.avatar_url} className="w-16 h-16 rounded-2xl object-cover border border-outline-variant" alt="" />
@@ -855,8 +871,8 @@ export default function Sidebar({ isNavVisible }: { isNavVisible: boolean }) {
                   )}
                 </div>
 
-                <div className="space-y-4 flex flex-col justify-between">
-                  <div>
+                <div className="min-w-0 space-y-4 flex flex-col justify-between">
+                  <div className="pr-11">
                     <h4 className="text-[16px] font-black text-on-surface tracking-tight flex items-center gap-1.5">
                       📅 Blockout Schedule Manager
                     </h4>
@@ -866,7 +882,7 @@ export default function Sidebar({ isNavVisible }: { isNavVisible: boolean }) {
                   </div>
 
                   <form onSubmit={handleAddBlockoutDateSubmit} className="pt-2 flex flex-col items-center flex-1 justify-center">
-                    <div className="bg-surface border border-outline-variant rounded-2xl p-2 w-full flex justify-center shadow-inner">
+                    <div className="bg-surface border border-outline-variant rounded-2xl p-2 sm:p-3 w-full overflow-x-auto flex justify-center shadow-inner">
                       <DayPicker
                         mode="range"
                         selected={dateRange}
@@ -899,8 +915,130 @@ export default function Sidebar({ isNavVisible }: { isNavVisible: boolean }) {
                     </button>
                   </form>
 
-                  <div className="mt-4 pt-4 border-t border-outline-variant/30">
-                    <div className="mb-3"><PwaInstallPrompt /></div>
+                  <div className="mt-4 pt-4 border-t border-outline-variant/30 space-y-3">
+                    <section
+                      className="rounded-xl border border-outline-variant/50 bg-surface-container-high p-3 space-y-2.5"
+                      aria-labelledby="app-version-heading"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <div>
+                          <h4
+                            id="app-version-heading"
+                            className="text-[10px] font-black uppercase tracking-widest text-on-surface-variant"
+                          >
+                            App Version
+                          </h4>
+                          <p className="mt-0.5 text-xs font-extrabold text-on-surface">
+                            v{webVersion}{" "}
+                            <span className="text-[10px] font-bold text-on-surface-variant">
+                              ({isNativeAppShell ? `APK ${nativeVersion}` : "Web"})
+                            </span>
+                          </p>
+                        </div>
+                        <span
+                          className={`rounded-full px-2.5 py-0.5 text-[10px] font-black uppercase tracking-wider ${
+                            otaStatus === "ready"
+                              ? "bg-emerald-500/15 text-emerald-400"
+                              : otaStatus === "apk_required"
+                                ? "bg-amber-500/15 text-amber-300"
+                                : otaStatus === "error"
+                                  ? "bg-error/15 text-error"
+                                  : "bg-surface text-on-surface-variant"
+                          }`}
+                        >
+                          {otaStatus === "checking"
+                            ? "Checking…"
+                            : otaStatus === "downloading"
+                              ? "Downloading…"
+                              : otaStatus === "ready"
+                                ? `v${readyUpdate?.manifest.version} Ready`
+                                : otaStatus === "apk_required"
+                                  ? "APK Needed"
+                                  : otaStatus === "up_to_date"
+                                    ? "Up to date"
+                                    : otaStatus === "error"
+                                      ? "Check failed"
+                                      : isNativeAppShell
+                                        ? "Ready"
+                                        : "Latest"}
+                        </span>
+                      </div>
+
+                      {otaError && (
+                        <p className="text-[11px] font-semibold text-error" role="alert">
+                          {otaError}
+                        </p>
+                      )}
+
+                      {otaManifest && otaManifest.changelog.length > 0 && (
+                        <div className="space-y-1.5">
+                          <button
+                            type="button"
+                            onClick={() => setShowReleaseNotes((prev) => !prev)}
+                            className="text-[10px] font-black uppercase tracking-wider text-primary hover:underline cursor-pointer"
+                          >
+                            {showReleaseNotes
+                              ? `Hide v${otaManifest.version} Patch Notes`
+                              : `View v${otaManifest.version} Patch Notes`}
+                          </button>
+                          {showReleaseNotes && (
+                            <div className="rounded-lg border border-outline-variant/40 bg-surface p-2.5 text-xs text-on-surface-variant">
+                              {otaManifest.title && (
+                                <p className="font-extrabold text-on-surface mb-1">{otaManifest.title}</p>
+                              )}
+                              <ul className="list-disc space-y-0.5 pl-4 text-[11px]">
+                                {otaManifest.changelog.map((item) => (
+                                  <li key={item}>{item}</li>
+                                ))}
+                              </ul>
+                            </div>
+                          )}
+                        </div>
+                      )}
+
+                      {isNativeAppShell && (
+                        <div className="flex flex-wrap gap-2 pt-0.5">
+                          {readyUpdate ? (
+                            <button
+                              type="button"
+                              onClick={() => void applyUpdate()}
+                              className="w-full rounded-lg bg-primary px-3 py-2 text-[10px] font-black uppercase tracking-widest text-on-primary shadow-sm cursor-pointer"
+                            >
+                              Restart &amp; Apply v{readyUpdate.manifest.version}
+                            </button>
+                          ) : apkUpdate ? (
+                            <a
+                              href={apkUpdate.apkUrl}
+                              target="_blank"
+                              rel="noreferrer"
+                              className="w-full rounded-lg bg-amber-400 px-3 py-2 text-center text-[10px] font-black uppercase tracking-widest text-zinc-950 shadow-sm"
+                            >
+                              Download APK v{apkUpdate.version}
+                            </a>
+                          ) : null}
+
+                          <button
+                            type="button"
+                            disabled={!isOtaConfigured || otaStatus === "checking" || otaStatus === "downloading"}
+                            onClick={() => void checkForUpdates({ manual: true })}
+                            className="flex-1 rounded-lg border border-outline-variant bg-surface px-3 py-2 text-[10px] font-black uppercase tracking-widest text-on-surface hover:bg-surface-bright disabled:opacity-40 cursor-pointer"
+                          >
+                            {otaStatus === "checking" || otaStatus === "downloading" ? "Updating…" : "Check Update"}
+                          </button>
+                          <button
+                            type="button"
+                            disabled={!isOtaConfigured || otaStatus === "checking" || otaStatus === "downloading"}
+                            onClick={() => void checkForUpdates({ manual: true, force: true })}
+                            title="Force download and stage the latest OTA bundle"
+                            className="rounded-lg border border-outline-variant bg-surface px-3 py-2 text-[10px] font-black uppercase tracking-widest text-on-surface-variant hover:text-on-surface hover:bg-surface-bright disabled:opacity-40 cursor-pointer"
+                          >
+                            Force
+                          </button>
+                        </div>
+                      )}
+                    </section>
+
+                    <div><PwaInstallPrompt /></div>
                     <button 
                       type="button" 
                       onClick={handleLogout}

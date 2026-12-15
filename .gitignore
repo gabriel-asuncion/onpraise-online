@@ -40,3 +40,9 @@ yarn-error.log*
 *.tsbuildinfo
 next-env.d.ts
 onpraise-1.0.1.zip
+
+# ota & android signing secrets
+/dist-ota/
+*.jks
+*.keystore
+keystore.properties
