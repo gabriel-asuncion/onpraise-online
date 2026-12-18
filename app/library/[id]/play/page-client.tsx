@@ -2067,6 +2067,8 @@ export default function SoloPlaylistPlayerPage() {
             currentSectionIndex={currentSectionIndex}
             activeLineIndex={activeLineIndex}
             activeRepeatIndex={activeRepeatIndex}
+            lyricsFontSize={lyricsFontSize}
+            onChangeLyricsFontSize={setLyricsFontSize}
             onSelectLine={(secIdx, lineIdx, repeatIdx = 0) => {
               activeRepeatIndexRef.current = repeatIdx;
               setActiveRepeatIndex(repeatIdx);
@@ -2102,6 +2104,7 @@ export default function SoloPlaylistPlayerPage() {
             handleUserSelectTrackBadge={handleUserSelectTrackBadge}
             showChords={showChords}
             lyricsFontSize={lyricsFontSize}
+            onChangeLyricsFontSize={setLyricsFontSize}
             lineSpacing={lineSpacing}
             isPlayingFlow={isPlayingFlow}
           />
@@ -2157,6 +2160,8 @@ export default function SoloPlaylistPlayerPage() {
             stemWaveforms={multitrack.waveforms}
             onToggleStemMute={multitrack.toggleStemMute}
             onToggleStemSolo={multitrack.toggleStemSolo}
+            onSetStemVolume={multitrack.setStemVolume}
+            onChangeLyricsFontSize={setLyricsFontSize}
           />
         </div>
       ) : (
@@ -2174,6 +2179,7 @@ export default function SoloPlaylistPlayerPage() {
           activeDisplayKey={activeDisplayKey}
           showChords={showChords}
           lyricsFontSize={lyricsFontSize}
+          onChangeLyricsFontSize={setLyricsFontSize}
           lineSpacing={lineSpacing}
           chordFormat={chordFormat}
           getSectionDurationString={getSectionDurationString}

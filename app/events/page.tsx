@@ -348,20 +348,20 @@ export default function EventsManagerPage() {
 }
 
   return (
-    <div className="h-full w-full flex flex-col bg-[#f8f9fa] relative animate-in fade-in duration-200">
+    <div className="h-full w-full overflow-hidden flex flex-col relative bg-surface font-sans text-on-surface animate-in fade-in duration-200">
 
-      <section className="w-full flex-shrink-0 bg-white border-b border-zinc-200 px-4 md:px-8 py-3 md:py-4">
-        <div className="max-w-7xl mx-auto w-full relative">
+      <section className="px-4 md:px-6 py-3 flex flex-col gap-3 bg-surface z-50 shrink-0 border-b border-outline-variant/30">
+        <div className="w-full relative">
           <datalist id="event-participant-suggestions">
             {allProfiles.map(profile => profile.full_name && (
               <option key={profile.id} value={profile.full_name} />
             ))}
           </datalist>
           <div
-            className="flex flex-wrap items-center w-full min-h-11 bg-zinc-50 border border-zinc-200/80 rounded-xl px-3 py-2 font-bold text-zinc-800 focus-within:border-blue-500 focus-within:bg-white transition-all shadow-inner text-xs gap-1.5"
+            className="flex flex-wrap items-center w-full bg-surface-container-low rounded-xl px-4 py-2.5 shadow-inner border border-outline-variant/30 gap-1.5 focus-within:bg-surface-container focus-within:border-secondary transition-all cursor-text"
             onClick={() => searchInputRef.current?.focus()}
           >
-            <span className="material-symbols-outlined text-zinc-400 !text-[18px]">search</span>
+            <span className="material-symbols-outlined text-outline !text-[18px] mr-1">search</span>
             {renderFilterChip(":participant:", "participant", "event-participant-suggestions")}
             {renderFilterChip(":service:", "service")}
             {renderFilterChip(":date-from:", "date-from")}
@@ -374,13 +374,13 @@ export default function EventsManagerPage() {
               onChange={handleSearchInputChange}
               placeholder="Search events or type a command... (e.g. :participant:)"
               aria-label="Search events"
-              className="flex-1 min-w-[150px] bg-transparent outline-none text-xs text-zinc-800 placeholder:text-zinc-400"
+              className="flex-1 min-w-[150px] bg-transparent text-[13px] font-semibold text-on-surface placeholder:text-outline focus:outline-none"
             />
             {isAnyFilterActive && (
               <button
                 type="button"
                 onClick={handleResetAllFiltersTrigger}
-                className="text-zinc-400 hover:text-red-500 transition-colors"
+                className="text-outline hover:text-on-surface transition-colors flex items-center cursor-pointer ml-auto"
                 aria-label="Clear event filters"
                 title="Clear filters"
               >
@@ -389,16 +389,16 @@ export default function EventsManagerPage() {
             )}
           </div>
           {shouldShowKeywordSuggestions && filteredKeywordSuggestions.length > 0 && (
-            <div className="absolute top-full left-0 right-0 mt-2 bg-white border border-zinc-200 rounded-xl shadow-2xl p-2 z-[99999] flex flex-col gap-0.5 max-h-48 overflow-y-auto custom-scrollbar">
+            <div className="absolute top-full left-0 right-0 mt-2 bg-surface-container-high border border-outline-variant/50 rounded-2xl shadow-2xl p-2 z-[99999] flex flex-col gap-0.5 max-h-48 overflow-y-auto custom-scrollbar animate-in slide-in-from-top-2 duration-150">
               {filteredKeywordSuggestions.map(item => (
                 <button
                   key={item.token}
                   type="button"
                   onClick={() => handleSelectKeyword(item.token)}
-                  className="w-full flex items-center justify-between text-left p-2 rounded-lg hover:bg-zinc-50 transition-colors cursor-pointer"
+                  className="w-full flex items-center justify-between text-left p-2 rounded-xl hover:bg-surface-bright transition-colors cursor-pointer group"
                 >
-                  <span className="text-xs font-mono font-black text-blue-600 bg-blue-50 border border-blue-100 px-1.5 py-0.5 rounded-md">{item.token}</span>
-                  <span className="text-[10px] font-bold text-zinc-500 text-right">{item.hint}</span>
+                  <span className="text-xs font-mono font-black text-secondary bg-secondary-container/20 border border-secondary/20 px-1.5 py-0.5 rounded-lg">{item.token}</span>
+                  <span className="text-[10px] font-bold text-on-surface-variant text-right group-hover:text-on-surface">{item.hint}</span>
                 </button>
               ))}
             </div>
@@ -406,69 +406,89 @@ export default function EventsManagerPage() {
         </div>
       </section>
 
-      <main className="flex-1 overflow-y-auto p-4 md:p-8 custom-scrollbar pb-24 md:pb-8 w-full">
-        <div className="max-w-7xl w-full">
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4 md:gap-6 content-start">
-            {parsedFilteredEventsGrid.map((evt) => {
-              const cleanEvtDate = evt.event_date ? evt.event_date.split("T")[0] : "2026-06-12";
-              const isPlanExpired = cleanEvtDate < currentSystemDateString;
+      <main className="flex-1 overflow-y-auto overflow-x-hidden p-4 md:p-6 pb-safe-bottom-stage custom-scrollbar w-full">
+        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4 w-full content-start">
+          {parsedFilteredEventsGrid.map((evt) => {
+            const cleanEvtDate = evt.event_date ? evt.event_date.split("T")[0] : "2026-06-12";
+            const isPlanExpired = cleanEvtDate < currentSystemDateString;
 
-              return (
-                <div 
-                  key={evt.id}
-                  onClick={() => router.push(toAppPath(`/events/${evt.id}`))}
-                  className={`bg-white border border-zinc-200 p-5 rounded-2xl hover:border-blue-500 hover:shadow-md transition-all cursor-pointer shadow-sm flex flex-col justify-between min-h-[165px] group relative overflow-hidden ${
-                    isPlanExpired ? "opacity-75 bg-zinc-50/50 hover:bg-zinc-50" : ""
-                  }`}
-                >
-                  <div>
-                    <div className="flex flex-wrap items-center gap-2 mb-3">
-                      {isPlanExpired ? (
-                        <span className="bg-zinc-100 border border-zinc-200 text-zinc-500 font-black text-[9px] uppercase tracking-wider px-2.5 py-0.5 rounded-full block w-fit">
-                          🚫 Inactive Plan
-                        </span>
-                      ) : (
-                        <span className="bg-blue-50 border border-blue-100 text-blue-600 font-black text-[9px] uppercase tracking-wider px-2.5 py-0.5 rounded-full block w-fit shadow-sm">
-                          ⚡ Active Plan Workspace
-                        </span>
-                      )}
+            return (
+              <article
+                key={evt.id}
+                onClick={() => router.push(toAppPath(`/events/${evt.id}`))}
+                className={`bg-surface-container-low border border-outline-variant/30 p-4 md:p-5 rounded-2xl hover:border-primary/50 transition-all duration-200 cursor-pointer shadow-sm flex flex-col justify-between min-h-[168px] group relative overflow-hidden ${
+                  isPlanExpired ? "opacity-70" : ""
+                }`}
+              >
+                <div>
+                  <div className="flex flex-wrap items-center gap-1.5 mb-3">
+                    {isPlanExpired ? (
+                      <span className="h-5 inline-flex items-center gap-1 rounded-full bg-surface-container-high border border-outline-variant/30 text-on-surface-variant font-black text-[8px] uppercase tracking-widest px-2">
+                        <span className="material-symbols-outlined leading-none" style={{ fontSize: "11px" }}>history</span>
+                        Inactive
+                      </span>
+                    ) : (
+                      <span className="h-5 inline-flex items-center gap-1 rounded-full bg-secondary/10 border border-secondary/30 text-secondary font-black text-[8px] uppercase tracking-widest px-2 shadow-sm">
+                        <span className="material-symbols-outlined leading-none" style={{ fontSize: "11px" }}>bolt</span>
+                        Active Plan
+                      </span>
+                    )}
 
-                      {evt.service_type && (
-                        <span className="bg-zinc-50 border text-zinc-600 font-extrabold text-[9px] px-2.5 py-0.5 rounded-full uppercase tracking-wide block w-fit">
-                          {evt.service_type}
-                        </span>
-                      )}
-                    </div>
-                    
-                    <h4 className="font-bold text-lg text-zinc-900 tracking-tight leading-tight group-hover:text-blue-600 transition-colors" style={{ fontFamily: "Georgia, serif" }}>
-                      {evt.title}
-                    </h4>
-                    {evt.description && <p className="text-xs font-medium text-zinc-400 mt-2 line-clamp-2 leading-relaxed">{evt.description}</p>}
+                    {evt.service_type && (
+                      <span className="h-5 inline-flex items-center rounded-full bg-surface-container-highest border border-outline-variant/30 text-on-surface-variant font-black text-[8px] px-2 uppercase tracking-widest">
+                        {evt.service_type}
+                      </span>
+                    )}
                   </div>
-                  
-                  <div className="pt-4 border-t border-zinc-100 flex justify-between items-center text-[11px] font-bold text-zinc-400 mt-4 select-none">
-                    {/* ✅ SURGICAL FIX: Replaced Unicode emoji with Material Symbol */}
-                    <div className={`flex items-center gap-1.5 ${isPlanExpired ? "text-zinc-400 line-through" : "text-zinc-500 font-black tracking-tight"}`}>
-                      <span className="material-symbols-outlined !text-[16px]">calendar_month</span>
-                      <span>{cleanEvtDate}</span>
-                    </div>
-                  </div>
+
+                  <h4 className="font-extrabold text-[18px] text-on-surface tracking-tight leading-snug group-hover:text-secondary transition-colors truncate">
+                    {evt.title}
+                  </h4>
+                  {evt.description && (
+                    <p className="text-xs font-medium text-on-surface-variant mt-1.5 line-clamp-2 leading-relaxed">
+                      {evt.description}
+                    </p>
+                  )}
                 </div>
-              );
-            })}
 
-            {parsedFilteredEventsGrid.length === 0 && (
-              <div className="col-span-full py-16 text-center text-xs font-semibold italic text-zinc-400 select-none border border-dashed border-zinc-200 rounded-2xl bg-white shadow-sm w-full">
-                No Event Coordinates Match Filters. Try resetting your query parameters.
+                <div className="pt-3 mt-4 border-t border-outline-variant/20 flex justify-between items-center text-[11px] font-bold select-none">
+                  <div className={`flex items-center gap-1.5 ${isPlanExpired ? "text-on-surface-variant/70 line-through" : "text-on-surface-variant"}`}>
+                    <span className="material-symbols-outlined !text-[15px] text-primary">calendar_month</span>
+                    <span>{cleanEvtDate}</span>
+                  </div>
+                  <span className="material-symbols-outlined text-[18px] text-outline group-hover:text-secondary group-hover:translate-x-0.5 transition-all">
+                    chevron_right
+                  </span>
+                </div>
+              </article>
+            );
+          })}
+
+          {parsedFilteredEventsGrid.length === 0 && (
+            <div className="col-span-full flex flex-col items-center justify-center py-12 text-center gap-3 rounded-2xl border border-dashed border-outline-variant/30 bg-surface-container-low">
+              <div className="w-12 h-12 rounded-full bg-surface-container-high border border-outline-variant/30 flex items-center justify-center text-outline">
+                <span className="material-symbols-outlined text-[26px]">event_busy</span>
               </div>
-            )}
-          </div>
+              <h3 className="text-[15px] text-on-surface font-bold">No events matching criteria</h3>
+              <p className="text-[11px] text-on-surface-variant max-w-xs">
+                Try resetting your filters or add a new event block.
+              </p>
+              {isAnyFilterActive && (
+                <button
+                  type="button"
+                  onClick={handleResetAllFiltersTrigger}
+                  className="mt-1 px-4 py-1.5 rounded-full bg-primary-container text-on-primary text-[10px] font-bold cursor-pointer shadow-sm active:scale-95 transition-transform border border-primary/20"
+                >
+                  Reset Filters
+                </button>
+              )}
+            </div>
+          )}
         </div>
       </main>
 
       <FloatingActionMenu
         label="Open event actions"
-        colorClassName="bg-blue-600 hover:bg-blue-700 text-white border-blue-500/30"
         actions={[
           ...(["admin", "moderator"].includes(activeRole) ? [{
             label: "Add Event",
@@ -485,69 +505,97 @@ export default function EventsManagerPage() {
 
       {/* --- CREATE NEW EVENT DIALOG MODAL PANEL --- */}
       {isCreateModalOpen && (
-        // ✅ SURGICAL ADDITION: Backdrop onClick triggers handleCloseModalRequest
-        <div 
-          className="fixed inset-0 bg-zinc-950/60 backdrop-blur-sm z-[140000] flex items-center justify-center p-4"
+        <div
+          className="fixed inset-0 bg-black/80 backdrop-blur-sm z-[140000] flex items-center justify-center p-4 animate-in fade-in duration-150"
           onClick={handleCloseModalRequest}
         >
-          {/* ✅ SURGICAL ADDITION: onClick={(e) => e.stopPropagation()} prevents form clicks from bubbling to backdrop */}
-          <form 
-            onSubmit={handleCreateEventSubmit} 
+          <form
+            onSubmit={handleCreateEventSubmit}
             onClick={(e) => e.stopPropagation()}
-            className="bg-white rounded-[2rem] shadow-2xl w-full max-w-md p-6 relative flex flex-col space-y-4 animate-in zoom-in-95 duration-150"
+            className="bg-surface-container border border-outline-variant/30 rounded-[2rem] shadow-2xl w-full max-w-md p-6 relative flex flex-col space-y-4 animate-in zoom-in-95 duration-150"
           >
-            <button type="button" onClick={handleCloseModalRequest} className="absolute top-6 right-6 w-8 h-8 rounded-full bg-zinc-100 text-zinc-500 font-bold text-xs flex items-center justify-center transition-colors hover:bg-zinc-200">✕</button>
-            <h3 className="text-xl font-black text-zinc-900 tracking-tight">Create Event Block</h3>
-            
+            <button
+              type="button"
+              onClick={handleCloseModalRequest}
+              className="absolute top-5 right-5 w-8 h-8 rounded-full bg-surface-container-high hover:bg-surface-bright text-on-surface-variant hover:text-on-surface font-bold text-xs flex items-center justify-center transition-colors border border-outline-variant/30 cursor-pointer"
+            >
+              ✕
+            </button>
+            <h3 className="text-xl font-black text-on-surface tracking-tight">Create Event Block</h3>
+
             <div className="space-y-1">
-              <label className="text-[10px] font-black text-zinc-400 uppercase block tracking-wider">Event Title</label>
-              <input type="text" required placeholder="e.g., June - week#1" value={eventTitle} onChange={(e) => setEventTitle(e.target.value)} className="w-full bg-zinc-50 border border-zinc-200 rounded-xl px-4 py-3 text-sm font-semibold outline-none focus:border-blue-500 focus:bg-white transition-colors" />
+              <label className="text-[10px] font-black text-on-surface-variant uppercase block tracking-wider">Event Title</label>
+              <input
+                type="text"
+                required
+                placeholder="e.g., June - week#1"
+                value={eventTitle}
+                onChange={(e) => setEventTitle(e.target.value)}
+                className="w-full bg-surface-container-lowest border border-outline-variant/40 rounded-xl px-4 py-3 text-sm font-semibold text-on-surface placeholder:text-outline outline-none focus:border-secondary transition-colors"
+              />
             </div>
 
             <div className="space-y-1">
-              <label className="text-[10px] font-black text-zinc-400 uppercase block tracking-wider">Type of Service Preset</label>
-              <select 
-                value={eventServiceType} 
-                onChange={(e) => setEventServiceType(e.target.value)} 
-                className="w-full bg-zinc-50 border border-zinc-200 rounded-xl px-4 py-3 text-sm font-semibold outline-none focus:border-blue-500 focus:bg-white transition-colors cursor-pointer"
+              <label className="text-[10px] font-black text-on-surface-variant uppercase block tracking-wider">Type of Service Preset</label>
+              <select
+                value={eventServiceType}
+                onChange={(e) => setEventServiceType(e.target.value)}
+                className="w-full bg-surface-container-lowest border border-outline-variant/40 rounded-xl px-4 py-3 text-sm font-semibold text-on-surface outline-none focus:border-secondary transition-colors cursor-pointer"
               >
                 {SERVICE_TYPE_PRESETS.map(preset => <option key={preset} value={preset}>{preset}</option>)}
               </select>
             </div>
 
             <div className="space-y-1">
-              <label className="text-[10px] font-black text-zinc-400 uppercase block tracking-wider">Target Service Date</label>
-              <input type="date" required value={eventDate} onChange={(e) => setEventDate(e.target.value)} className="w-full bg-zinc-50 border border-zinc-200 rounded-xl px-4 py-3 text-sm font-semibold outline-none focus:border-blue-500 focus:bg-white transition-colors" />
+              <label className="text-[10px] font-black text-on-surface-variant uppercase block tracking-wider">Target Service Date</label>
+              <input
+                type="date"
+                required
+                value={eventDate}
+                onChange={(e) => setEventDate(e.target.value)}
+                className="w-full bg-surface-container-lowest border border-outline-variant/40 rounded-xl px-4 py-3 text-sm font-semibold text-on-surface outline-none focus:border-secondary transition-colors"
+              />
             </div>
-            
+
             <div className="space-y-1">
-              <label className="text-[10px] font-black text-zinc-400 uppercase block tracking-wider">Summary Description</label>
-              <textarea placeholder="Details text notes parameters..." value={eventDesc} onChange={(e) => setEventDesc(e.target.value)} className="w-full bg-zinc-50 border border-zinc-200 rounded-xl px-4 py-3 text-sm font-semibold outline-none h-20 resize-none focus:border-blue-500 focus:bg-white transition-colors custom-scrollbar" />
+              <label className="text-[10px] font-black text-on-surface-variant uppercase block tracking-wider">Summary Description</label>
+              <textarea
+                placeholder="Details text notes parameters..."
+                value={eventDesc}
+                onChange={(e) => setEventDesc(e.target.value)}
+                className="w-full bg-surface-container-lowest border border-outline-variant/40 rounded-xl px-4 py-3 text-sm font-semibold text-on-surface placeholder:text-outline outline-none h-20 resize-none focus:border-secondary transition-colors custom-scrollbar"
+              />
             </div>
-            
-            <button type="submit" disabled={isSubmitting} className="w-full bg-blue-600 hover:bg-blue-700 text-white font-black py-3.5 rounded-xl text-xs uppercase tracking-widest shadow-md transition-all active:scale-95 disabled:opacity-50 mt-2">
+
+            <button
+              type="submit"
+              disabled={isSubmitting}
+              className="w-full bg-primary hover:bg-primary/90 text-on-primary font-black py-3.5 rounded-xl text-xs uppercase tracking-widest shadow-md transition-all active:scale-95 disabled:opacity-50 mt-2 cursor-pointer border border-primary/20"
+            >
               {isSubmitting ? "Creating..." : "Instantiate Event Block"}
             </button>
           </form>
         </div>
       )}
 
-      {/* ✅ SURGICAL ADDITION: Unsaved Changes Warning Modal */}
+      {/* Unsaved Changes Warning Modal */}
       {showExitConfirm && (
-        <div className="fixed inset-0 bg-zinc-950/40 backdrop-blur-sm z-[150000] flex items-center justify-center p-4 animate-in fade-in duration-150">
-          <div className="bg-white rounded-2xl shadow-2xl w-full max-w-sm p-6 text-center border border-zinc-200">
-            <h3 className="text-lg font-black text-zinc-900 mb-2 tracking-tight">Discard changes?</h3>
-            <p className="text-xs text-zinc-500 font-medium mb-6">You have unsaved details in your event block. Are you sure you want to close and lose this data?</p>
+        <div className="fixed inset-0 bg-black/80 backdrop-blur-sm z-[150000] flex items-center justify-center p-4 animate-in fade-in duration-150">
+          <div className="bg-surface-container rounded-2xl shadow-2xl w-full max-w-sm p-6 text-center border border-outline-variant/30">
+            <h3 className="text-lg font-black text-on-surface mb-2 tracking-tight">Discard changes?</h3>
+            <p className="text-xs text-on-surface-variant font-medium mb-6">You have unsaved details in your event block. Are you sure you want to close and lose this data?</p>
             <div className="flex gap-3">
-              <button 
+              <button
+                type="button"
                 onClick={() => setShowExitConfirm(false)}
-                className="flex-1 py-2.5 bg-zinc-100 hover:bg-zinc-200 text-zinc-700 font-bold text-xs rounded-xl transition-colors"
+                className="flex-1 py-2.5 bg-surface-container-high hover:bg-surface-bright text-on-surface font-bold text-xs rounded-xl transition-colors border border-outline-variant/30 cursor-pointer"
               >
                 Keep Editing
               </button>
-              <button 
+              <button
+                type="button"
                 onClick={forceCloseDiscardingChanges}
-                className="flex-1 py-2.5 bg-red-500 hover:bg-red-600 text-white font-bold text-xs rounded-xl shadow-sm transition-colors"
+                className="flex-1 py-2.5 bg-error hover:bg-error/90 text-on-error font-bold text-xs rounded-xl shadow-sm transition-colors cursor-pointer"
               >
                 Discard
               </button>

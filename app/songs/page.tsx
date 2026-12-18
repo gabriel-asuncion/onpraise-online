@@ -80,6 +80,7 @@ export default function SongsListPage() {
 
   type SongRecordSummary = {
     id: string;
+    updated_at?: string;
     title?: string;
     artist?: string;
     original_key?: string;
@@ -88,9 +89,12 @@ export default function SongsListPage() {
     chordpro_content?: string;
     approval_status?: string;
     youtube_url?: string;
+    youtube_sync_offset_ms?: number;
     is_youtube_sync_validated?: boolean;
     themes?: string;
+    section_timings?: Record<string, unknown>;
     created_by?: string; // ✅ SURGICAL ADDITION: Needed to track ownership
+    creator_name?: string;
     visibility_scope?: "workspace" | "global";
   };
 
@@ -240,10 +244,28 @@ export default function SongsListPage() {
   const pendingSongsCount = allDatabaseSongs.filter(song => song.approval_status === 'pending').length;
 
   const loadSongsData = async () => {
-    const generation = captureOfflineGeneration();
+    const generation = captureOfflineGeneration(realUserId);
     setLoading(true);
+    const withTimeout = <T,>(promise: PromiseLike<T>, ms: number, label: string): Promise<T> =>
+      new Promise<T>((resolve, reject) => {
+        const timer = window.setTimeout(() => reject(new Error(`${label} timed out.`)), ms);
+        Promise.resolve(promise).then(
+          (value) => {
+            window.clearTimeout(timer);
+            resolve(value);
+          },
+          (err) => {
+            window.clearTimeout(timer);
+            reject(err);
+          },
+        );
+      });
+
     try {
-      if (!realUserId) return;
+      if (!realUserId) {
+        setLoading(false);
+        return;
+      }
       const [downloads, stemIds] = await Promise.all([
         getOfflineSongs(realUserId),
         getAllSongIdsWithStems(realUserId).catch(() => [] as string[]),
@@ -252,15 +274,19 @@ export default function SongsListPage() {
       setStemSongIds(stemIds);
       if (!isOnline) {
         const index = await getSongIndex(realUserId);
+        const downloadMap = new Map(downloads.map((song) => [song.id, song]));
+        const mergedIndex = index.map((indexedSong) => downloadMap.get(indexedSong.id) ?? indexedSong);
         const indexedIds = new Set(index.map((song) => song.id));
-        setAllDatabaseSongs([...index, ...downloads.filter((song) => !indexedIds.has(song.id))]);
+        setAllDatabaseSongs([...mergedIndex, ...downloads.filter((song) => !indexedIds.has(song.id))]);
         setOfflineLoadError("");
         return;
       }
-      const songs = await getAllSongs();
-      setAllDatabaseSongs(songs || []);
-      await saveSongIndex(songs.map((song) => ({ ...song, ownerId: realUserId })), generation);
-      setOfflineLoadError("");
+      const songs = await withTimeout(getAllSongs(), 15000, "Songs list fetch");
+      const downloadCreatorMap = new Map(
+        downloads
+          .filter((d) => d.created_by && d.creator_name)
+          .map((d) => [d.created_by as string, d.creator_name as string]),
+      );
 
       // Cross-Reference Matrix for Song Usage Footer
       let evtsQuery = supabase.from("events").select("id, title, event_date");
@@ -277,6 +303,16 @@ export default function SongsListPage() {
       const { data: rosters } = await supabase.from("event_rosters").select("event_id, user_id, role");
       
       const profileMap = Object.fromEntries((profiles || []).map(p => [p.id, p.full_name]));
+      const enrichedSongs: SongRecordSummary[] = (songs || []).map((song: SongRecordSummary) => {
+        const creatorName =
+          (song.created_by && profileMap[song.created_by]) ||
+          (song.created_by && downloadCreatorMap.get(song.created_by)) ||
+          song.creator_name;
+        return creatorName ? { ...song, creator_name: creatorName } : song;
+      });
+      setAllDatabaseSongs(enrichedSongs);
+      await saveSongIndex(enrichedSongs.map((song) => ({ ...song, ownerId: realUserId })), generation);
+      setOfflineLoadError("");
       const eventRosterMap: Record<string, { userName: string, role: string }[]> = {};
       
       const uniqueUsers = new Set<string>();
@@ -382,19 +418,29 @@ export default function SongsListPage() {
     return () => window.removeEventListener("onpraise-offline-data", refresh);
   }, [realUserId]);
 
+  useEffect(() => {
+    if (activeFilterId === "downloaded" && offlineSongIds.length === 0) {
+      setActiveFilterId("all");
+    }
+  }, [activeFilterId, offlineSongIds.length]);
+
   const openSong = (id: string) => {
     if (!isOnline && !offlineSongIds.includes(id)) {
       openNoConnectionModal("This song");
-    } else if (!isOnline) {
-      window.location.assign(toAppPath(`/songs/${encodeURIComponent(id)}`));
     } else {
-      router.push(toAppPath(`/songs/${id}`));
+      router.push(toAppPath(`/songs/${encodeURIComponent(id)}`));
     }
   };
 
-  const editSong = (id: string) => {
-    if (!isOnline) openNoConnectionModal("Editing an arrangement");
-    else router.push(toAppPath(`/songs/${id}/edit`));
+  const editSong = (song: SongRecordSummary) => {
+    const canEditThisOffline =
+      offlineSongIds.includes(song.id) &&
+      Boolean(realUserId && song.created_by && song.created_by === realUserId);
+    if (!isOnline && !canEditThisOffline) {
+      openNoConnectionModal("Editing an arrangement");
+    } else {
+      router.push(toAppPath(`/songs/${encodeURIComponent(song.id)}/edit`));
+    }
   };
 
   const handleToggleBookmark = async (e: React.MouseEvent, songId: string) => {
@@ -763,6 +809,8 @@ export default function SongsListPage() {
       if (songTempo < min || songTempo > max) return false;
     }
 
+    if (activeFilterId === "downloaded" && !offlineSongIds.includes(song.id)) return false;
+
     const type = getSongContentType(song.chordpro_content);
     if (activeFilterId === "chords-lyrics" && type !== "Chords + Lyrics") return false;
     if (activeFilterId === "bookmarked" && !bookmarkedSongIds.includes(song.id)) return false;
@@ -819,7 +867,7 @@ export default function SongsListPage() {
     {/* ========================================= */}
     {/* 1. TOP NAV & QUICK FILTERS                */}
     {/* ========================================= */}
-    <section className="px-4 pt-3 flex flex-col gap-3 bg-surface z-50 shrink-0 border-b border-outline-variant/30 pb-3">
+    <section className="px-4 md:px-6 py-3 flex flex-col gap-3 bg-surface z-50 shrink-0 border-b border-outline-variant/30">
       {/* Search Input Well & Command Interceptor */}
       <div className="relative w-full mt-1 flex flex-col overflow-visible">
         
@@ -982,6 +1030,23 @@ export default function SongsListPage() {
           All Songs ({allDatabaseSongs.length})
         </button>
 
+        {offlineSongIds.length > 0 && (
+          <button
+            type="button"
+            onClick={() => setActiveFilterId("downloaded")}
+            className={`whitespace-nowrap px-3 py-1 rounded-full text-[10px] font-bold shadow-sm transition-all border cursor-pointer flex items-center gap-1 ${
+              activeFilterId === "downloaded"
+                ? "bg-emerald-600 text-white border-emerald-400/50"
+                : "bg-emerald-500/15 text-emerald-400 hover:bg-emerald-500/25 border-emerald-500/30"
+            }`}
+          >
+            <span className="material-symbols-outlined leading-none" style={{ fontSize: "12px" }}>
+              check_circle
+            </span>
+            Downloaded ({offlineSongIds.length})
+          </button>
+        )}
+
         {/* ✅ Dynamic Search History Pills */}
         {searchHistory.map((histStr, idx) => (
           <button 
@@ -1056,11 +1121,15 @@ export default function SongsListPage() {
           const isBookmarked = bookmarkedSongIds.includes(song.id);
           const contentType = getSongContentType(song.chordpro_content);
           const usageInfo = songUsageData[song.id] || { pastEventCount: 0 };
+          const isOfflineCreatorEditable =
+            offlineSongIds.includes(song.id) &&
+            Boolean(realUserId && song.created_by && song.created_by === realUserId);
           const canEditThisSong = canEditLibrary && (
             song.visibility_scope !== "global" ||
             song.created_by === simulatedUserId ||
             canApproveSongs
           );
+          const isEditDisabled = !isOnline && !isOfflineCreatorEditable;
           
           const ytId = song.youtube_url ? extractYouTubeVideoId(song.youtube_url) : null;
           const handleCardSelect = () => {
@@ -1164,6 +1233,14 @@ export default function SongsListPage() {
                   <span className="material-symbols-outlined" style={{ fontSize: '14px' }}>mic</span>
                   <span className="text-[13px] font-semibold truncate">{song.artist || "Unknown Artist"}</span>
                 </div>
+                {(song.creator_name || song.created_by) && (
+                  <div className="flex items-center gap-1.5 text-on-surface-variant/80 mt-0.5">
+                    <span className="material-symbols-outlined" style={{ fontSize: '13px' }}>person</span>
+                    <span className="text-[11px] font-medium truncate">
+                      Created by {song.creator_name || (song.created_by === realUserId ? "You" : "Team member")}
+                    </span>
+                  </div>
+                )}
               </div>
 
               {/* Metrics Row (Key & BPM) */}
@@ -1191,15 +1268,15 @@ export default function SongsListPage() {
                     <div className="flex items-center gap-1.5 justify-end shrink-0">
                       {canEditThisSong && (
                         <button 
-                          onClick={(e) => { e.stopPropagation(); editSong(song.id); }}
-                          aria-disabled={!isOnline}
-                          className={`h-7 px-2.5 rounded-md bg-surface-container-highest text-on-surface text-[10px] font-bold hover:bg-surface-bright flex items-center justify-center gap-1 cursor-pointer border border-outline-variant/30 shadow-sm shrink-0 transition-colors active:scale-95 ${!isOnline ? "opacity-50 cursor-not-allowed" : ""}`}
+                          onClick={(e) => { e.stopPropagation(); editSong(song); }}
+                          aria-disabled={isEditDisabled}
+                          className={`h-7 px-2.5 rounded-md bg-surface-container-highest text-on-surface text-[10px] font-bold hover:bg-surface-bright flex items-center justify-center gap-1 cursor-pointer border border-outline-variant/30 shadow-sm shrink-0 transition-colors active:scale-95 ${isEditDisabled ? "opacity-50 cursor-not-allowed" : ""}`}
                         >
                           <span className="material-symbols-outlined" style={{ fontSize: '12px' }}>edit</span>
                           <span className="hidden sm:inline">Edit</span>
                         </button>
                       )}
-                      <OfflineSongButton songId={song.id} variant="footer" />
+                      <OfflineSongButton songId={song.id} latestSong={song} variant="footer" />
                       <button 
                         onClick={(e) => {
                           e.stopPropagation();
@@ -1252,15 +1329,15 @@ export default function SongsListPage() {
                     <div className="flex items-center gap-1.5 justify-end shrink-0">
                       {canEditThisSong && (
                         <button 
-                          onClick={(e) => { e.stopPropagation(); editSong(song.id); }}
-                          aria-disabled={!isOnline}
-                          className={`h-7 px-2.5 rounded-md bg-surface-container-highest text-on-surface text-[10px] font-bold active:bg-surface-bright transition-colors cursor-pointer border border-outline-variant/30 shadow-sm flex items-center justify-center gap-1 shrink-0 ${!isOnline ? "opacity-50 cursor-not-allowed" : ""}`}
+                          onClick={(e) => { e.stopPropagation(); editSong(song); }}
+                          aria-disabled={isEditDisabled}
+                          className={`h-7 px-2.5 rounded-md bg-surface-container-highest text-on-surface text-[10px] font-bold active:bg-surface-bright transition-colors cursor-pointer border border-outline-variant/30 shadow-sm flex items-center justify-center gap-1 shrink-0 ${isEditDisabled ? "opacity-50 cursor-not-allowed" : ""}`}
                         >
                           <span className="material-symbols-outlined" style={{ fontSize: '12px' }}>edit</span>
                           <span className="hidden sm:inline">Edit</span>
                         </button>
                       )}
-                      <OfflineSongButton songId={song.id} variant="footer" />
+                      <OfflineSongButton songId={song.id} latestSong={song} variant="footer" />
                       <button 
                         onClick={(e) => { e.stopPropagation(); openSong(song.id); }}
                         className="h-7 px-2.5 rounded-md bg-primary text-on-primary text-[10px] font-bold shadow-sm active:scale-95 transition-transform flex items-center justify-center gap-1 cursor-pointer border border-primary/20 hover:bg-primary/90 shrink-0"

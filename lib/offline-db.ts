@@ -1,7 +1,7 @@
 import type { ArrangementSection, SetlistTrackItem, SongRecord } from "../app/setlists/[id]/live/types/setlist.ts";
 
 const DATABASE_NAME = "onpraise_offline_v1";
-const DATABASE_VERSION = 2;
+const DATABASE_VERSION = 3;
 const GENERATION_KEY = "onpraise_offline_generation";
 let sessionGeneration = 0;
 
@@ -17,19 +17,75 @@ function snapshotUserId(): string | null {
   return null;
 }
 
-export function captureOfflineGeneration(): { local: number; shared: string | null; ownerId: string | null } {
-  return { local: sessionGeneration, shared: localStorage.getItem(GENERATION_KEY), ownerId: snapshotUserId() };
+export function captureOfflineGeneration(fallbackOwnerId?: string | null): { local: number; shared: string | null; ownerId: string | null } {
+  return {
+    local: sessionGeneration,
+    shared: localStorage.getItem(GENERATION_KEY),
+    ownerId: snapshotUserId() || fallbackOwnerId || null,
+  };
 }
 
 export function isCurrentOfflineGeneration(generation: ReturnType<typeof captureOfflineGeneration>): boolean {
-  return Boolean(generation.ownerId) && generation.ownerId === snapshotUserId() &&
-    generation.local === sessionGeneration && generation.shared === localStorage.getItem(GENERATION_KEY);
+  const currentSnapshotOwner = snapshotUserId();
+  const ownerMatches = Boolean(generation.ownerId) && (
+    !currentSnapshotOwner || generation.ownerId === currentSnapshotOwner
+  );
+  return ownerMatches &&
+    generation.local === sessionGeneration &&
+    generation.shared === localStorage.getItem(GENERATION_KEY);
 }
 
 export interface OfflineSong extends SongRecord {
+  created_by?: string;
+  creator_name?: string;
+  team_id?: string;
+  updated_at?: string;
+  chordpro_content?: string;
+  approval_status?: string;
+  is_youtube_sync_validated?: boolean;
+  themes?: string;
+  visibility_scope?: "workspace" | "global";
+  versionSignature?: string;
   song_sections: Array<ArrangementSection & { song_id: string; sequence_order: number }>;
   downloadedAt: string;
   ownerId: string;
+}
+
+export interface SongVersionComparable {
+  updated_at?: string | null;
+  title?: string | null;
+  artist?: string | null;
+  original_key?: string | null;
+  key_signature?: string | null;
+  tempo?: number | string | null;
+  chordpro_content?: string | null;
+  approval_status?: string | null;
+  youtube_url?: string | null;
+  youtube_sync_offset_ms?: number | null;
+  is_youtube_sync_validated?: boolean | null;
+  themes?: string | null;
+  visibility_scope?: string | null;
+  section_timings?: unknown;
+}
+
+export function computeSongVersionSignature(song?: SongVersionComparable | null): string {
+  if (!song) return "";
+  return JSON.stringify({
+    u: song.updated_at ?? "",
+    t: (song.title ?? "").trim(),
+    a: (song.artist ?? "").trim(),
+    ok: (song.original_key ?? "").trim(),
+    ks: (song.key_signature ?? "").trim(),
+    bpm: String(song.tempo ?? ""),
+    cp: (song.chordpro_content ?? "").trim(),
+    ap: song.approval_status ?? "",
+    yt: (song.youtube_url ?? "").trim(),
+    yto: Number(song.youtube_sync_offset_ms ?? 0),
+    ytv: Boolean(song.is_youtube_sync_validated),
+    th: (song.themes ?? "").trim(),
+    vs: song.visibility_scope ?? "",
+    st: song.section_timings ? JSON.stringify(song.section_timings) : "",
+  });
 }
 
 export interface OfflineSetlist {
@@ -45,6 +101,7 @@ export interface OfflineSetlist {
 export interface OfflineSongIndex {
   id: string;
   ownerId: string;
+  updated_at?: string;
   title?: string;
   artist?: string;
   original_key?: string;
@@ -53,10 +110,34 @@ export interface OfflineSongIndex {
   chordpro_content?: string;
   approval_status?: string;
   youtube_url?: string;
+  youtube_sync_offset_ms?: number;
   is_youtube_sync_validated?: boolean;
   themes?: string;
+  section_timings?: Record<string, unknown>;
   created_by?: string;
+  creator_name?: string;
   visibility_scope?: "workspace" | "global";
+}
+
+export interface PendingSongSavePayload {
+  p_song_id: string | null;
+  p_song_data: Record<string, unknown>;
+  p_sections: Array<{ section_name: string; content: string }>;
+  isNewSong: boolean;
+  draftStemSongId?: string | null;
+  songTitle?: string;
+}
+
+export interface PendingMutation {
+  id: string;
+  ownerId: string;
+  type: "save_song_with_sections";
+  entityId: string;
+  payload: PendingSongSavePayload;
+  createdAt: number;
+  updatedAt: number;
+  attempts: number;
+  lastError?: string | null;
 }
 
 export function openOfflineDatabase(): Promise<IDBDatabase> {
@@ -75,6 +156,10 @@ export function openOfflineDatabase(): Promise<IDBDatabase> {
         database.createObjectStore("audio_directory_handles", { keyPath: "id" });
         const stems = database.createObjectStore("song_audio_stems", { keyPath: "key" });
         stems.createIndex("owner_song", ["ownerId", "songId"]);
+      }
+      if (event.oldVersion < 3) {
+        const outbox = database.createObjectStore("pending_mutations", { keyPath: "id" });
+        outbox.createIndex("ownerId", "ownerId", { unique: false });
       }
     };
     request.onsuccess = () => {
@@ -138,6 +223,39 @@ export async function removeOfflineSong(id: string, ownerId: string): Promise<vo
   });
 }
 
+export async function updateOfflineSongLocalDraft(
+  songId: string,
+  ownerId: string,
+  songData: Record<string, unknown>,
+  rawSections: Array<{ section_name: string; content: string }>,
+): Promise<void> {
+  const existing = await getOfflineSong(songId, ownerId);
+  if (!existing) return;
+  const nextSections = rawSections.map((sec, index) => ({
+    id: existing.song_sections[index]?.id || `${songId}-local-sec-${index}`,
+    song_id: songId,
+    sequence_order: index,
+    section_name: sec.section_name,
+    content: sec.content,
+  }));
+  const merged: OfflineSong = {
+    ...existing,
+    ...(songData as Partial<OfflineSong>),
+    id: songId,
+    ownerId,
+    song_sections: nextSections,
+    downloadedAt: new Date().toISOString(),
+  };
+  merged.versionSignature = computeSongVersionSignature(merged);
+
+  await transaction(["songs", "song_sections"], "readwrite", (tx) => {
+    const sectionStore = tx.objectStore("song_sections");
+    existing.song_sections.forEach((oldSec) => sectionStore.delete(oldSec.id));
+    nextSections.forEach((newSec) => sectionStore.put({ ...newSec, ownerId }));
+    return tx.objectStore("songs").put(merged);
+  });
+}
+
 export async function saveOfflineSetlistBundle(setlist: OfflineSetlist, songs: OfflineSong[], generation: ReturnType<typeof captureOfflineGeneration>): Promise<boolean> {
   if (setlist.ownerId !== generation.ownerId || songs.some((song) => song.ownerId !== generation.ownerId)) return false;
   const result = await transaction(["songs", "song_sections", "setlists"], "readwrite", (tx) => {
@@ -177,15 +295,67 @@ export async function getSongIndex(ownerId: string): Promise<OfflineSongIndex[]>
   return songs.filter((song) => song.ownerId === ownerId);
 }
 
+export async function enqueuePendingMutation(mutation: PendingMutation): Promise<PendingMutation> {
+  const existingAll = await transaction<PendingMutation[]>(
+    ["pending_mutations"],
+    "readonly",
+    (tx) => tx.objectStore("pending_mutations").getAll(),
+  );
+  const existing = existingAll.find(
+    (item) =>
+      item.ownerId === mutation.ownerId &&
+      item.type === mutation.type &&
+      item.entityId === mutation.entityId,
+  );
+  const record: PendingMutation = existing
+    ? {
+        ...mutation,
+        id: existing.id,
+        createdAt: existing.createdAt,
+        updatedAt: Date.now(),
+        attempts: 0,
+        lastError: null,
+      }
+    : mutation;
+
+  await transaction(["pending_mutations"], "readwrite", (tx) =>
+    tx.objectStore("pending_mutations").put(record),
+  );
+  return record;
+}
+
+export async function getPendingMutations(ownerId?: string | null): Promise<PendingMutation[]> {
+  const all = await transaction<PendingMutation[]>(
+    ["pending_mutations"],
+    "readonly",
+    (tx) => tx.objectStore("pending_mutations").getAll(),
+  );
+  const filtered = ownerId ? all.filter((item) => item.ownerId === ownerId) : all;
+  return filtered.sort((a, b) => a.createdAt - b.createdAt);
+}
+
+export async function updatePendingMutation(mutation: PendingMutation): Promise<void> {
+  await transaction(["pending_mutations"], "readwrite", (tx) =>
+    tx.objectStore("pending_mutations").put(mutation),
+  );
+}
+
+export async function removePendingMutation(id: string): Promise<void> {
+  await transaction(["pending_mutations"], "readwrite", (tx) =>
+    tx.objectStore("pending_mutations").delete(id),
+  );
+}
+
 export async function clearOfflineData(): Promise<void> {
   sessionGeneration += 1;
   localStorage.setItem(GENERATION_KEY, crypto.randomUUID());
-  await transaction(["songs", "song_sections", "setlists", "song_index", "audio_directory_handles", "song_audio_stems"], "readwrite", (tx) => {
+  await transaction(["songs", "song_sections", "setlists", "song_index", "audio_directory_handles", "song_audio_stems", "pending_mutations"], "readwrite", (tx) => {
     tx.objectStore("songs").clear();
     tx.objectStore("song_sections").clear();
     tx.objectStore("setlists").clear();
     tx.objectStore("audio_directory_handles").clear();
     tx.objectStore("song_audio_stems").clear();
+    tx.objectStore("pending_mutations").clear();
     return tx.objectStore("song_index").clear();
   });
   // Downloaded native stems are owner-scoped and intentionally survive sign-out.

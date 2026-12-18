@@ -135,6 +135,10 @@ export function useMultitrackEngine(getAudioContext: () => AudioContext | null) 
     getEngine().toggleStemSolo(id);
   }, [getEngine]);
 
+  const setStemVolume = useCallback((id: string, volume: number) => {
+    getEngine().setStemMix(id, { volume: Math.max(0, Math.min(1, volume)) });
+  }, [getEngine]);
+
   const setEqEnabled = useCallback((enabled: boolean) => {
     getEngine().setEqEnabled(enabled);
   }, [getEngine]);
@@ -183,6 +187,7 @@ export function useMultitrackEngine(getAudioContext: () => AudioContext | null) 
     clear,
     toggleStemMute,
     toggleStemSolo,
+    setStemVolume,
     eqEnabled,
     setEqEnabled,
     mixes,
@@ -199,6 +204,7 @@ export function useMultitrackEngine(getAudioContext: () => AudioContext | null) 
     clear,
     toggleStemMute,
     toggleStemSolo,
+    setStemVolume,
     eqEnabled,
     setEqEnabled,
     mixes,

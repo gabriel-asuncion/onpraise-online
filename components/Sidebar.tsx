@@ -517,9 +517,12 @@ export default function Sidebar({ isNavVisible }: { isNavVisible: boolean }) {
           <div className="h-1" aria-hidden="true" />
           <div className="flex flex-col items-center gap-4 w-full px-2">
             {navItems.map((item) => {
+              const normalizedPath = pathname.replace(/\/+$/, "") || "/";
               const isActive = item.isAction
-                ? (pathname.includes("/events/") || pathname.includes("/setlists"))
-                : (item.label === "Team" ? pathname === "/events" : pathname.startsWith(item.activePattern!));
+                ? normalizedPath.startsWith("/setlists")
+                : item.label === "Team"
+                  ? normalizedPath === "/events" || normalizedPath.startsWith("/events/")
+                  : normalizedPath.startsWith(item.activePattern!);
 
               const btnClass = `w-12 h-12 rounded-xl flex items-center justify-center transition-all duration-150 relative cursor-pointer ${
                 isActive 
@@ -568,9 +571,12 @@ export default function Sidebar({ isNavVisible }: { isNavVisible: boolean }) {
         {/* Navigation Icons Row (Explicitly 68px tall) */}
         <div className="flex items-center justify-around h-[68px] px-2 relative z-0">
           {navItems.map((item) => {
+            const normalizedPath = pathname.replace(/\/+$/, "") || "/";
             const isActive = item.isAction
-              ? (pathname.includes("/events/") || pathname.includes("/setlists"))
-              : (item.label === "Team" ? pathname === "/events" : pathname.startsWith(item.activePattern!));
+              ? normalizedPath.startsWith("/setlists")
+              : item.label === "Team"
+                ? normalizedPath === "/events" || normalizedPath.startsWith("/events/")
+                : normalizedPath.startsWith(item.activePattern!);
               
             const btnClass = `flex flex-1 min-w-0 max-w-[76px] flex-col items-center justify-center h-[52px] px-1 rounded-xl transition-all border cursor-pointer ${
               isActive ? "text-primary bg-surface-container-high border-outline-variant/30 shadow-sm" : "text-on-surface-variant border-transparent hover:text-on-surface"

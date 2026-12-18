@@ -292,16 +292,39 @@ export default function SoloPracticeRoomPage() {
   useEffect(() => {
     let active = true;
     async function fetchSoloSong() {
-      if (!realUserId) return;
+      if (!realUserId) {
+        setLoading(false);
+        return;
+      }
+      if (!songId) return;
+      const withTimeout = <T,>(promise: PromiseLike<T>, ms: number, label: string): Promise<T> =>
+        new Promise<T>((resolve, reject) => {
+          const timer = window.setTimeout(() => reject(new Error(`${label} timed out.`)), ms);
+          Promise.resolve(promise).then(
+            (value) => {
+              window.clearTimeout(timer);
+              resolve(value);
+            },
+            (err) => {
+              window.clearTimeout(timer);
+              reject(err);
+            },
+          );
+        });
+
       let song;
       if (!isOnline) {
-        song = await getOfflineSong(songId, realUserId);
+        song = await withTimeout(getOfflineSong(songId, realUserId), 6000, "Offline song lookup");
       } else {
-        const result = await supabase
-          .from('songs')
-          .select('*, song_sections(*)')
-          .eq('id', songId)
-          .single();
+        const result = await withTimeout(
+          supabase
+            .from('songs')
+            .select('*, song_sections(*)')
+            .eq('id', songId)
+            .single(),
+          15000,
+          "Song fetch",
+        );
         if (result.error) throw result.error;
         song = result.data;
       }
@@ -1754,6 +1777,8 @@ export default function SoloPracticeRoomPage() {
               currentSectionIndex={currentSectionIndex}
               activeLineIndex={activeLineIndex}
               activeRepeatIndex={0}
+              lyricsFontSize={lyricsFontSize}
+              onChangeLyricsFontSize={setLyricsFontSize}
               onSelectLine={(secIdx, lineIdx) => {
                 const targetSong = activeSongRef.current;
                 const targetSection = sectionsRef.current[secIdx];
@@ -1810,6 +1835,8 @@ export default function SoloPracticeRoomPage() {
               stemWaveforms={multitrack.waveforms}
               onToggleStemMute={multitrack.toggleStemMute}
               onToggleStemSolo={multitrack.toggleStemSolo}
+              onSetStemVolume={multitrack.setStemVolume}
+              onChangeLyricsFontSize={setLyricsFontSize}
             />
           ) : isSimplifiedMode ? (
               <SimplifiedStackView 
@@ -1827,6 +1854,7 @@ export default function SoloPracticeRoomPage() {
                 upcomingTrackItem={null}
                 showChords={showChords}
                 lyricsFontSize={lyricsFontSize}
+                onChangeLyricsFontSize={setLyricsFontSize}
                 lineSpacing={lineSpacing}
                 handleSectionInteractiveSelection={handleSectionInteractiveSelection}
                 handleUserSelectTrackBadge={() => {}}
@@ -1837,7 +1865,7 @@ export default function SoloPracticeRoomPage() {
               memoizedSongAstTree={memoizedSongAstTree} isPlayingFlow={isPlayingFlow} isInteractive={true} playingTrackIndex={0}
               currentTrackIndex={0} currentSectionIndex={currentSectionIndex} queuedTrackIndex={queuedSectionIndex !== null ? 0 : null}
               queuedSectionIndex={queuedSectionIndex} getSectionDurationString={getSectionDurationString} handleSectionInteractiveSelection={handleSectionInteractiveSelection}
-              sectionRefs={trackSectionRefs.current[0]} activeLineIndex={activeLineIndex} showChords={showChords} lyricsFontSize={lyricsFontSize}
+              sectionRefs={trackSectionRefs.current[0]} activeLineIndex={activeLineIndex} showChords={showChords} lyricsFontSize={lyricsFontSize} onChangeLyricsFontSize={setLyricsFontSize}
               lineSpacing={lineSpacing} chordFormat={chordFormat} activeDisplayKey={activeDisplayKey} upcomingTrackItem={null}
               handleUserSelectTrackBadge={() => {}} scrollContainerRef={trackScrollRefs.current[0]}
               isAutoScrollingRef={isAutoScrollingRef} setShowSyncBack={setShowSyncBack} 

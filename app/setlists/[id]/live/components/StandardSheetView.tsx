@@ -18,6 +18,7 @@ interface StandardSheetViewProps {
   activeLineIndex: number;
   showChords: boolean;
   lyricsFontSize: number;
+  onChangeLyricsFontSize?: (size: number) => void;
   lineSpacing: number;
   chordFormat: "Key" | "Numbers";
   activeDisplayKey: string;
@@ -32,24 +33,62 @@ export function StandardSheetView(props: StandardSheetViewProps) {
   const {
     memoizedSongAstTree, isPlayingFlow, isInteractive, playingTrackIndex, currentTrackIndex, currentSectionIndex,
     queuedTrackIndex, queuedSectionIndex, getSectionDurationString, handleSectionInteractiveSelection,
-    sectionRefs, activeLineIndex, showChords, lyricsFontSize, lineSpacing, chordFormat, activeDisplayKey,
+    sectionRefs, activeLineIndex, showChords, lyricsFontSize, onChangeLyricsFontSize, lineSpacing, chordFormat, activeDisplayKey,
     upcomingTrackItem, handleUserSelectTrackBadge, scrollContainerRef, isAutoScrollingRef, setShowSyncBack
   } = props;
 
   const pointerStartRef = React.useRef<{ x: number; y: number } | null>(null);
   const didDragRef = React.useRef(false);
+  const activePointersRef = React.useRef(new Map<number, { x: number; y: number }>());
+  const pinchStateRef = React.useRef<{ startDist: number; startFontSize: number } | null>(null);
 
   const handlePointerDown = (event: React.PointerEvent<HTMLDivElement>) => {
+    activePointersRef.current.set(event.pointerId, { x: event.clientX, y: event.clientY });
+    if (activePointersRef.current.size === 2 && onChangeLyricsFontSize) {
+      const pts = Array.from(activePointersRef.current.values());
+      const dist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
+      pinchStateRef.current = { startDist: Math.max(10, dist), startFontSize: lyricsFontSize };
+      didDragRef.current = true;
+      return;
+    }
     pointerStartRef.current = { x: event.clientX, y: event.clientY };
     didDragRef.current = false;
   };
 
   const handlePointerMove = (event: React.PointerEvent<HTMLDivElement>) => {
+    if (activePointersRef.current.has(event.pointerId)) {
+      activePointersRef.current.set(event.pointerId, { x: event.clientX, y: event.clientY });
+    }
+    if (activePointersRef.current.size === 2 && pinchStateRef.current && onChangeLyricsFontSize) {
+      const pts = Array.from(activePointersRef.current.values());
+      const dist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
+      const scale = dist / pinchStateRef.current.startDist;
+      const nextSize = Math.round(Math.max(12, Math.min(36, pinchStateRef.current.startFontSize * scale)));
+      onChangeLyricsFontSize(nextSize);
+      return;
+    }
     const pointerStart = pointerStartRef.current;
     if (!pointerStart || didDragRef.current) return;
     if (Math.hypot(event.clientX - pointerStart.x, event.clientY - pointerStart.y) > 10) {
       didDragRef.current = true;
     }
+  };
+
+  const handlePointerUp = (event: React.PointerEvent<HTMLDivElement>) => {
+    activePointersRef.current.delete(event.pointerId);
+    if (activePointersRef.current.size < 2) {
+      pinchStateRef.current = null;
+    }
+  };
+
+  const handleWheel = (event: React.WheelEvent<HTMLDivElement>) => {
+    if ((event.ctrlKey || event.metaKey) && onChangeLyricsFontSize) {
+      event.preventDefault();
+      const nextSize = Math.round(Math.max(12, Math.min(36, lyricsFontSize + (event.deltaY < 0 ? 1 : -1))));
+      onChangeLyricsFontSize(nextSize);
+      return;
+    }
+    handleUserScrollIntent();
   };
 
   const handleClickCapture = (event: React.MouseEvent<HTMLDivElement>) => {
@@ -69,8 +108,10 @@ export function StandardSheetView(props: StandardSheetViewProps) {
       ref={scrollContainerRef} 
       onPointerDownCapture={handlePointerDown}
       onPointerMoveCapture={handlePointerMove}
+      onPointerUpCapture={handlePointerUp}
+      onPointerCancelCapture={handlePointerUp}
       onClickCapture={handleClickCapture}
-      onWheel={handleUserScrollIntent}
+      onWheel={handleWheel}
       onTouchMove={handleUserScrollIntent}
       className="flex-1 overflow-y-auto p-4 md:p-8 pt-6 custom-scrollbar pb-64 bg-surface"
     >

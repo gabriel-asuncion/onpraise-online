@@ -8,6 +8,7 @@ import { extractYouTubeVideoId } from "../../../../lib/youtube-import";
 import { useEngine } from "../../../context/EngineContext";
 import { useOnlineStatus } from "../../../context/NetworkContext";
 import { getSongChordChart } from "../../../../utils/supabase/actions";
+import { getOfflineSong, type OfflineSong } from "../../../../lib/offline-db";
 import { useWebAudioEngine } from "../../../setlists/[id]/live/hooks/useWebAudioEngine";
 import { useMultitrackEngine } from "../../../../hooks/useMultitrackEngine";
 import { useRouteId } from "../../../../lib/use-route-id";
@@ -429,25 +430,59 @@ const ChordWheelOverlay = ({ config, deck, onSelect, onCancel }: { config: any, 
 
 
 export default function SongEditPage() {
+  const { realUserId } = useEngine();
   const { isOnline, isNetworkReady, openNoConnectionModal } = useOnlineStatus();
   const routeId = useRouteId();
+  const [offlineCheckDone, setOfflineCheckDone] = useState(false);
+  const [offlineEditableSong, setOfflineEditableSong] = useState<OfflineSong | null>(null);
+
   useEffect(() => {
-    if (isNetworkReady && !isOnline) openNoConnectionModal("Editing an arrangement");
-  }, [isNetworkReady, isOnline, openNoConnectionModal]);
-  if (!isNetworkReady) return <div className="flex h-full items-center justify-center">Checking connection...</div>;
-  if (!isOnline) {
+    let active = true;
+    if (!routeId || routeId === "new" || !realUserId) {
+      setOfflineEditableSong(null);
+      setOfflineCheckDone(true);
+      return;
+    }
+    setOfflineCheckDone(false);
+    void getOfflineSong(routeId, realUserId)
+      .then((song) => {
+        if (!active) return;
+        const isCreator = Boolean(song?.created_by && song.created_by === realUserId);
+        setOfflineEditableSong(isCreator ? song : null);
+        setOfflineCheckDone(true);
+      })
+      .catch(() => {
+        if (!active) return;
+        setOfflineEditableSong(null);
+        setOfflineCheckDone(true);
+      });
+    return () => { active = false; };
+  }, [routeId, realUserId]);
+
+  const canEditOffline = !isOnline && Boolean(offlineEditableSong);
+
+  useEffect(() => {
+    if (isNetworkReady && offlineCheckDone && !isOnline && !canEditOffline) {
+      openNoConnectionModal("Editing an arrangement");
+    }
+  }, [isNetworkReady, offlineCheckDone, isOnline, canEditOffline, openNoConnectionModal]);
+
+  if (!isNetworkReady || (!isOnline && !offlineCheckDone)) {
+    return <div className="flex h-full items-center justify-center">Checking connection...</div>;
+  }
+  if (!isOnline && !canEditOffline) {
     const id = routeId !== "new" ? routeId : null;
     return (
       <div className="flex h-full flex-col items-center justify-center gap-4 p-6 text-center">
-        <p>Editing requires an internet connection.</p>
+        <p>Editing offline is only available for songs you created and downloaded.</p>
         <button type="button" className="rounded-xl bg-primary px-4 py-3 font-bold text-on-primary" onClick={() => window.location.assign(toAppPath(id ? `/songs/${encodeURIComponent(id)}` : "/songs"))}>Back to songs</button>
       </div>
     );
   }
-  return <SongEditContent />;
+  return <SongEditContent offlineInitialSong={canEditOffline ? offlineEditableSong : null} />;
 }
 
-function SongEditContent() {
+function SongEditContent({ offlineInitialSong = null }: { offlineInitialSong?: OfflineSong | null }) {
   const supabase = createClient();
   const router = useRouter();
   const searchParams = useSearchParams(); 
@@ -457,7 +492,10 @@ function SongEditContent() {
   const editorContentContainerRef = useRef<HTMLDivElement | null>(null);
   const { activeRole, simulatedUserId, realUserId, userTeamId, primaryTeamId } = useEngine();
   const { isOnline, openNoConnectionModal } = useOnlineStatus();
-  const canSaveSong = ["admin", "moderator", "musician"].includes(activeRole);
+  const canSaveSong = ["admin", "moderator", "musician"].includes(activeRole) || (
+    !isOnline && Boolean(offlineInitialSong && realUserId && offlineInitialSong.created_by === realUserId)
+  );
+
   const canApproveSongs = ["admin", "moderator"].includes(activeRole);
   const [songApprovalStatus, setSongApprovalStatus] = useState<string | null>(null);
   const [isApprovingSong, setIsApprovingSong] = useState(false);
@@ -608,8 +646,18 @@ function SongEditContent() {
       } catch (error) {
         console.error("Could not load the user's workspace memberships for song sharing.", error);
         if (active) {
-          setWorkspaceLoadError("Workspace memberships could not be loaded. Refresh before saving so song access is preserved.");
-          setWorkspaceOptionsLoaded(false);
+          if (!isOnline && offlineInitialSong) {
+            const fallbackWorkspaceId = userTeamId || primaryTeamId || offlineInitialSong.team_id || null;
+            if (fallbackWorkspaceId) {
+              setAvailableWorkspaces([{ id: String(fallbackWorkspaceId), name: "Current workspace" }]);
+              setSelectedWorkspaceIds([String(fallbackWorkspaceId)]);
+            }
+            setWorkspaceLoadError("");
+            setWorkspaceOptionsLoaded(true);
+          } else {
+            setWorkspaceLoadError("Workspace memberships could not be loaded. Refresh before saving so song access is preserved.");
+            setWorkspaceOptionsLoaded(false);
+          }
         }
       }
     }
@@ -2262,6 +2310,40 @@ function formatTimeWithMs(seconds: number) {
 
   useEffect(() => {
     const fetchDictionary = async () => {
+      if (!isOnline && offlineInitialSong) {
+        const offlineMeta = offlineInitialSong as unknown as Record<string, unknown>;
+        setSongCreatorId(offlineInitialSong.created_by || null);
+        setFormTitle(offlineInitialSong.title || "");
+        setFormArtist(offlineInitialSong.artist || "");
+        setFormKey(offlineInitialSong.original_key || offlineInitialSong.key_signature || "G");
+        setFormTempo(String(offlineInitialSong.tempo || 75));
+        setFormYoutubeUrl(offlineInitialSong.youtube_url || "");
+        setFormYoutubeSyncOffset(Number(offlineInitialSong.youtube_sync_offset_ms || 0));
+        setFormIsYoutubeSyncValidated(Boolean(offlineMeta.is_youtube_sync_validated));
+        setFormVisibilityScope(offlineMeta.visibility_scope === "global" ? "global" : "workspace");
+        setFormThemes(
+          String(offlineMeta.themes || "")
+            .split(",")
+            .map((t) => t.trim())
+            .filter(Boolean),
+        );
+        const offlineSections = (offlineInitialSong.song_sections || []).map((sec: OfflineSong["song_sections"][number], idx: number) => {
+          const sectionName = sec.section_name || "Verse 1";
+          return {
+            id: sec.id || `sec-${idx}`,
+            type: sectionName,
+            label: sectionName,
+            repetitions: 1,
+            content: sec.content || "",
+          };
+        });
+
+        setFormSections(offlineSections);
+        setSectionTimings((offlineInitialSong.section_timings as SectionTimingMap) || {});
+        setLoading(false);
+        return;
+      }
+
       try {
         const { data } = await supabase.from("songs").select("id, title, artist");
         if (data) {
@@ -2273,8 +2355,7 @@ function formatTimeWithMs(seconds: number) {
             artist: s.artist?.trim() || "Unknown Artist" 
           })));
         }
-      } catch (err) {
-        console.error("Failed to fetch dictionary", err);
+      } catch (err) {        console.error("Failed to fetch dictionary", err);
       }
     };
     fetchDictionary();
@@ -3949,7 +4030,7 @@ function formatTimeWithMs(seconds: number) {
       let finalSongId = editingSongId;
       const isNewSong = editingSongId === "new";
 
-      const { data: savedSongId, error: saveError } = await supabase.rpc("save_song_with_sections", {
+      const rpcPayload = {
         p_song_id: isNewSong ? null : editingSongId,
         p_song_data: {
           title: formTitle.trim(),
@@ -3971,8 +4052,116 @@ function formatTimeWithMs(seconds: number) {
           section_name: section.type,
           content: section.content || "",
         })),
-      });
-      if (saveError) throw saveError;
+      };
+
+      const {
+        enqueuePendingMutation,
+        removePendingMutation,
+        updateOfflineSongLocalDraft,
+      } = await import("../../../../lib/offline-db");
+      const { emitOutboxChange, isLikelyNetworkError } = await import("../../../../lib/offline-sync");
+
+      const withTimeout = <T,>(promise: Promise<T>, ms: number, label: string): Promise<T> =>
+        new Promise<T>((resolve, reject) => {
+          const timer = window.setTimeout(() => reject(new Error(`${label} timed out.`)), ms);
+          promise.then(
+            (val) => {
+              window.clearTimeout(timer);
+              resolve(val);
+            },
+            (err) => {
+              window.clearTimeout(timer);
+              reject(err);
+            },
+          );
+        });
+
+      // 1. Commit locally to the IndexedDB outbox (and refresh any downloaded OfflineSong copy) first
+      let queuedMutationId: string | null = null;
+      if (realUserId) {
+        try {
+          const queued = await withTimeout(
+            enqueuePendingMutation({
+              id: crypto.randomUUID(),
+              ownerId: realUserId,
+              type: "save_song_with_sections",
+              entityId: isNewSong ? activeStemSongId : editingSongId,
+              payload: {
+                ...rpcPayload,
+                isNewSong,
+                draftStemSongId: isNewSong ? activeStemSongId : null,
+                songTitle: formTitle.trim(),
+              },
+              createdAt: Date.now(),
+              updatedAt: Date.now(),
+              attempts: 0,
+              lastError: null,
+            }),
+            4000,
+            "Local outbox queue",
+          );
+          queuedMutationId = queued.id;
+        } catch (queueErr) {
+          console.warn("Skipping local outbox queue due to timeout/error:", queueErr);
+        }
+
+        if (!isNewSong) {
+          await withTimeout(
+            updateOfflineSongLocalDraft(
+              editingSongId,
+              realUserId,
+              rpcPayload.p_song_data,
+              rpcPayload.p_sections,
+            ),
+            4000,
+            "Offline draft update",
+          ).catch(() => {});
+          if (typeof window !== "undefined") {
+            window.dispatchEvent(new CustomEvent("onpraise-offline-data"));
+          }
+        }
+      }
+
+      // 2. If currently offline, emit outbox change and finish optimistically
+      if (!isOnline) {
+        if (queuedMutationId) emitOutboxChange();
+        setHasUnsavedChanges(false);
+        setSaveStatus("success");
+        setTimeout(() => setSaveStatus("idle"), 1500);
+        return;
+      }
+
+      // 3. Attempt immediate upload (protected by 20s timeout guard)
+      let savedSongId: unknown;
+      try {
+        const rpcResult = await withTimeout(
+          Promise.resolve(supabase.rpc("save_song_with_sections", rpcPayload)),
+          20000,
+          "Save request",
+        );
+        if (rpcResult.error) throw rpcResult.error;
+        savedSongId = rpcResult.data;
+      } catch (uploadErr) {
+        if (queuedMutationId && isLikelyNetworkError(uploadErr)) {
+          // Keep in outbox for background sync instead of hanging or failing
+          emitOutboxChange();
+          setHasUnsavedChanges(false);
+          setSaveStatus("success");
+          setTimeout(() => setSaveStatus("idle"), 1500);
+          return;
+        }
+        if (queuedMutationId) {
+          await withTimeout(removePendingMutation(queuedMutationId), 3000, "Outbox cleanup").catch(() => {});
+          emitOutboxChange();
+        }
+        throw uploadErr;
+      }
+
+      if (queuedMutationId) {
+        await withTimeout(removePendingMutation(queuedMutationId), 3000, "Outbox cleanup").catch(() => {});
+        emitOutboxChange();
+      }
+
       if (typeof savedSongId !== "string") {
         throw new Error("The song save operation did not return an ID.");
       }
@@ -4004,10 +4193,9 @@ function formatTimeWithMs(seconds: number) {
       
       setTimeout(() => {
         // ✅ SURGICAL FIX: Force Next.js to flush its cache so the new "pending" status appears globally!
-        router.refresh(); 
-        
+        router.refresh();
+        setSaveStatus("idle");
         if (isNewSong) router.replace(toAppPath(`/songs/${finalSongId}/edit`));
-        else setSaveStatus("idle");
       }, 1500);
 
     } catch (err: any) {

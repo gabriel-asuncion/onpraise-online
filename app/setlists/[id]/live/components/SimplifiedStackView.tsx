@@ -21,6 +21,7 @@ interface SimplifiedStackViewProps {
   handleUserSelectTrackBadge: (trackIdx: number) => void;
   showChords: boolean;
   lyricsFontSize: number;
+  onChangeLyricsFontSize?: (size: number) => void;
   lineSpacing: number;
   isPlayingFlow?: boolean;
 }
@@ -29,7 +30,7 @@ export function SimplifiedStackView(props: SimplifiedStackViewProps) {
   const {
     setlistAst = [], currentSectionIndex, queuedSectionIndex, queuedTrackIndex, currentTrackIndex,
     activeLineIndex, chordFormat, getSectionDurationString, simplifiedProgressBarRef,
-    handleSectionInteractiveSelection, handleUserSelectTrackBadge, showChords, lyricsFontSize, lineSpacing
+    handleSectionInteractiveSelection, handleUserSelectTrackBadge, showChords, lyricsFontSize, onChangeLyricsFontSize, lineSpacing
   } = props;
 
   const [overflowingTitles, setOverflowingTitles] = useState<{ [key: string]: boolean }>({});
@@ -39,17 +40,53 @@ export function SimplifiedStackView(props: SimplifiedStackViewProps) {
   const programmaticScrollUntil = useRef(0);
   const pointerStartRef = useRef<{ x: number; y: number } | null>(null);
   const didDragRef = useRef(false);
+  const activePointersRef = useRef(new Map<number, { x: number; y: number }>());
+  const pinchStateRef = useRef<{ startDist: number; startFontSize: number } | null>(null);
 
   const handlePointerDown = (event: React.PointerEvent<HTMLDivElement>) => {
+    activePointersRef.current.set(event.pointerId, { x: event.clientX, y: event.clientY });
+    if (activePointersRef.current.size === 2 && onChangeLyricsFontSize) {
+      const pts = Array.from(activePointersRef.current.values());
+      const dist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
+      pinchStateRef.current = { startDist: Math.max(10, dist), startFontSize: lyricsFontSize };
+      didDragRef.current = true;
+      return;
+    }
     pointerStartRef.current = { x: event.clientX, y: event.clientY };
     didDragRef.current = false;
   };
 
   const handlePointerMove = (event: React.PointerEvent<HTMLDivElement>) => {
+    if (activePointersRef.current.has(event.pointerId)) {
+      activePointersRef.current.set(event.pointerId, { x: event.clientX, y: event.clientY });
+    }
+    if (activePointersRef.current.size === 2 && pinchStateRef.current && onChangeLyricsFontSize) {
+      const pts = Array.from(activePointersRef.current.values());
+      const dist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
+      const scale = dist / pinchStateRef.current.startDist;
+      const nextSize = Math.round(Math.max(12, Math.min(36, pinchStateRef.current.startFontSize * scale)));
+      onChangeLyricsFontSize(nextSize);
+      return;
+    }
     const pointerStart = pointerStartRef.current;
     if (!pointerStart || didDragRef.current) return;
     if (Math.hypot(event.clientX - pointerStart.x, event.clientY - pointerStart.y) > 10) {
       didDragRef.current = true;
+    }
+  };
+
+  const handlePointerUp = (event: React.PointerEvent<HTMLDivElement>) => {
+    activePointersRef.current.delete(event.pointerId);
+    if (activePointersRef.current.size < 2) {
+      pinchStateRef.current = null;
+    }
+  };
+
+  const handleWheel = (event: React.WheelEvent<HTMLDivElement>) => {
+    if ((event.ctrlKey || event.metaKey) && onChangeLyricsFontSize) {
+      event.preventDefault();
+      const nextSize = Math.round(Math.max(12, Math.min(36, lyricsFontSize + (event.deltaY < 0 ? 1 : -1))));
+      onChangeLyricsFontSize(nextSize);
     }
   };
 
@@ -136,7 +173,10 @@ export function SimplifiedStackView(props: SimplifiedStackViewProps) {
       onScroll={handleScroll}
       onPointerDownCapture={handlePointerDown}
       onPointerMoveCapture={handlePointerMove}
+      onPointerUpCapture={handlePointerUp}
+      onPointerCancelCapture={handlePointerUp}
       onClickCapture={handleClickCapture}
+      onWheel={handleWheel}
       // ✅ SURGICAL FIX: absolute inset-0 forces it to strictly respect viewport height without leaking body scroll
       className="absolute inset-0 overflow-y-auto custom-scrollbar bg-surface z-0 scroll-smooth pb-[50vh]"
     >

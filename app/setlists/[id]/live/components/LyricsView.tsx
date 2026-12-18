@@ -9,6 +9,8 @@ interface LyricsViewProps {
   currentSectionIndex: number;
   activeLineIndex: number;
   activeRepeatIndex?: number;
+  lyricsFontSize?: number;
+  onChangeLyricsFontSize?: (size: number) => void;
   onSelectLine?: (
     sectionIndex: number,
     lineIndex: number,
@@ -30,11 +32,61 @@ export function LyricsView({
   currentSectionIndex,
   activeLineIndex,
   activeRepeatIndex = 0,
+  lyricsFontSize = 18,
+  onChangeLyricsFontSize,
   onSelectLine,
 }: LyricsViewProps) {
   const scrollContainerRef = useRef<HTMLDivElement>(null);
   const targetLineRef = useRef<HTMLParagraphElement>(null);
   const previousSongAstRef = useRef<CompiledSectionToken[] | null>(null);
+  const activePointersRef = useRef(new Map<number, { x: number; y: number }>());
+  const pinchStateRef = useRef<{ startDist: number; startFontSize: number } | null>(null);
+  const suppressLineClickRef = useRef(false);
+
+  const handlePointerDown = (event: React.PointerEvent<HTMLDivElement>) => {
+    activePointersRef.current.set(event.pointerId, { x: event.clientX, y: event.clientY });
+    if (activePointersRef.current.size === 2 && onChangeLyricsFontSize) {
+      const pts = Array.from(activePointersRef.current.values());
+      const dist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
+      pinchStateRef.current = { startDist: Math.max(10, dist), startFontSize: lyricsFontSize };
+      suppressLineClickRef.current = true;
+    }
+  };
+
+  const handlePointerMove = (event: React.PointerEvent<HTMLDivElement>) => {
+    if (activePointersRef.current.has(event.pointerId)) {
+      activePointersRef.current.set(event.pointerId, { x: event.clientX, y: event.clientY });
+    }
+    if (activePointersRef.current.size === 2 && pinchStateRef.current && onChangeLyricsFontSize) {
+      const pts = Array.from(activePointersRef.current.values());
+      const dist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
+      const scale = dist / pinchStateRef.current.startDist;
+      const nextSize = Math.round(Math.max(12, Math.min(36, pinchStateRef.current.startFontSize * scale)));
+      onChangeLyricsFontSize(nextSize);
+    }
+  };
+
+  const handlePointerUp = (event: React.PointerEvent<HTMLDivElement>) => {
+    activePointersRef.current.delete(event.pointerId);
+    if (activePointersRef.current.size < 2) {
+      pinchStateRef.current = null;
+    }
+    if (activePointersRef.current.size === 0 && suppressLineClickRef.current) {
+      window.setTimeout(() => {
+        suppressLineClickRef.current = false;
+      }, 120);
+    }
+  };
+
+  const handleWheel = (event: React.WheelEvent<HTMLDivElement>) => {
+    if ((event.ctrlKey || event.metaKey) && onChangeLyricsFontSize) {
+      event.preventDefault();
+      const nextSize = Math.round(Math.max(12, Math.min(36, lyricsFontSize + (event.deltaY < 0 ? 1 : -1))));
+      onChangeLyricsFontSize(nextSize);
+    }
+  };
+
+  const computedLyricsPx = Math.round(Math.max(20, Math.min(64, lyricsFontSize * 2)));
 
   const flatLines = useMemo<FlatLyricLine[]>(() => {
     const items: FlatLyricLine[] = [];
@@ -202,6 +254,11 @@ export function LyricsView({
   return (
     <div
       ref={scrollContainerRef}
+      onPointerDown={handlePointerDown}
+      onPointerMove={handlePointerMove}
+      onPointerUp={handlePointerUp}
+      onPointerCancel={handlePointerUp}
+      onWheel={handleWheel}
       className="flex-1 w-full h-[calc(100dvh-64px)] md:h-[calc(100dvh-72px)] overflow-y-auto bg-zinc-950 px-6 md:px-12 custom-scrollbar relative select-none"
     >
       <div className="w-full max-w-4xl mx-auto flex flex-col items-center text-center gap-6">
@@ -220,18 +277,20 @@ export function LyricsView({
             <p
               key={item.key}
               ref={isScrollTarget ? targetLineRef : null}
-              onClick={() =>
+              onClick={() => {
+                if (suppressLineClickRef.current) return;
                 onSelectLine?.(
                   item.sectionIndex,
                   item.lineIndex,
                   item.repeatIndex,
-                )
-              }
+                );
+              }}
               style={{
                 fontFamily: "'Roboto Condensed', sans-serif",
+                fontSize: `${computedLyricsPx}px`,
                 opacity: isActive ? 1 : 0.32,
               }}
-              className={`w-full text-center text-[28px] sm:text-[34px] md:text-[42px] font-bold tracking-tight leading-[1.25] text-white transition-all duration-300 origin-center ${
+              className={`w-full text-center font-bold tracking-tight leading-[1.25] text-white transition-all duration-300 origin-center ${
                 isActive
                   ? "scale-[1.03] drop-shadow-[0_4px_28px_rgba(255,255,255,0.22)]"
                   : "hover:!opacity-60 cursor-pointer"

@@ -43,6 +43,7 @@ onpraise-1.0.1.zip
 
 # ota & android signing secrets
 /dist-ota/
+/ota-archive/
 *.jks
 *.keystore
 keystore.properties

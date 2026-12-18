@@ -630,12 +630,12 @@ export default function DashboardPage() {
       
       {/* SINGLE ISOLATED SCROLL CANVAS */}
       <main className="flex-1 overflow-y-auto overflow-x-hidden relative w-full bg-surface custom-scrollbar">
-        <div className="flex flex-col w-full gap-4 max-w-4xl mx-auto pb-[140px]">
+        <div className="flex flex-col w-full gap-4 md:gap-6 p-4 md:p-6 pb-[140px] md:pb-8">
           
           {/* ========================================= */}
           {/* SECTION 1: GREETINGS & METRICS HERO CARD  */}
           {/* ========================================= */}
-          <div className="rounded-3xl bg-surface-container-lowest p-5 md:p-6 border border-outline-variant/20 shadow-xl flex flex-col relative overflow-hidden mt-2">
+          <div className="rounded-3xl bg-surface-container-lowest p-5 md:p-6 border border-outline-variant/30 shadow-sm flex flex-col relative overflow-hidden">
             {/* Subtle background glow */}
             <div className="absolute -bottom-24 -left-24 w-64 h-64 bg-cyan-500/10 rounded-full blur-3xl pointer-events-none"></div>
             
@@ -698,6 +698,9 @@ export default function DashboardPage() {
             </div>
           </div>
 
+          {/* RESPONSIVE WORKSPACE GRID (Full-width 2-column on Tablet/PC) */}
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 md:gap-6 items-start w-full">
+            <div className="lg:col-span-7 flex flex-col gap-4 md:gap-6 min-w-0">
           {/* ========================================= */}
           {/* SECTION 2: SEARCH & MEDIA PLAYER          */}
           
@@ -1022,7 +1025,7 @@ export default function DashboardPage() {
           
 
           {/* SECTION 4: MY ACTIVE PLANS */}
-          <div className="rounded-3xl bg-surface-container-lowest p-5 md:p-6 border border-outline-variant/40 shadow-sm flex flex-col gap-4">
+          <div className="rounded-3xl bg-surface-container-lowest p-5 md:p-6 border border-outline-variant/30 shadow-sm flex flex-col gap-4">
              {/* ... [Keep existing Section 4 My Active Plans content] ... */}
              <div className="flex items-center justify-between mb-1">
               <div className="flex items-center gap-2">
@@ -1210,10 +1213,13 @@ export default function DashboardPage() {
             )}
           </div>
 
+            </div>
+
+            <div className="lg:col-span-5 flex flex-col gap-4 md:gap-6 min-w-0">
           {/* ========================================= */}
           {/* SECTION 5: UPCOMING EVENTS (REDESIGNED)   */}
           {/* ========================================= */}
-          <div className="rounded-3xl bg-surface-container-lowest p-5 md:p-6 border border-outline-variant/40 shadow-sm flex flex-col gap-3">
+          <div className="rounded-3xl bg-surface-container-lowest p-5 md:p-6 border border-outline-variant/30 shadow-sm flex flex-col gap-3">
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-2">
                 <h2 className="font-extrabold text-[18px] text-on-surface tracking-tight">Upcoming Events Queue</h2>
@@ -1268,12 +1274,9 @@ export default function DashboardPage() {
         {/* ✅ SURGICAL FIX: Fixed margin to mt-0 so it matches the gap-4 spacing of the flex parent */}
           <div 
             onClick={() => router.push('/md-live')}
-            className="flex items-center justify-between p-5 md:p-6 rounded-3xl bg-surface-container-lowest border border-outline-variant/40 cursor-pointer group shadow-sm mt-0"
+            className="flex items-center justify-between p-5 md:p-6 rounded-3xl bg-surface-container-lowest border border-outline-variant/30 hover:border-primary/50 transition-colors cursor-pointer group shadow-sm mt-0"
           >
             <div className="flex items-center gap-4 min-w-0">
-              {/* <div className="w-10 h-10 rounded-full bg-[#3B82F6] flex items-center justify-center shrink-0 shadow-[0_0_20px_-5px_rgba(59,130,246,0.6)] group-hover:shadow-[0_0_25px_-5px_rgba(59,130,246,0.8)] transition-shadow">
-                <span className="material-symbols-outlined !text-[16px] text-white" style={{ fontVariationSettings: "'FILL' 1" }}>graphic_eq</span>
-              </div> */}
               <div className="flex flex-col min-w-0 pr-2">
                 <div className="flex items-center gap-2 mb-1">
                   <span className="font-extrabold text-[18px] md:text-[20px] text-on-surface leading-none truncate tracking-tight">MD Live Studio</span>
@@ -1283,6 +1286,8 @@ export default function DashboardPage() {
             </div>
             <div className="w-10 h-10 rounded-full bg-surface-container-high border border-outline-variant/30 flex items-center justify-center text-outline group-hover:bg-primary-container/20 group-hover:border-primary/30 group-hover:text-primary transition-colors shrink-0">
               <span className="material-symbols-outlined text-[20px]">arrow_forward</span>
+            </div>
+          </div>
             </div>
           </div>
 

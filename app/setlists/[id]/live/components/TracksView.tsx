@@ -35,6 +35,8 @@ interface TracksViewProps {
   stemWaveforms?: StemWaveform[];
   onToggleStemMute?: (stemId: string) => void;
   onToggleStemSolo?: (stemId: string) => void;
+  onSetStemVolume?: (stemId: string, volume: number) => void;
+  onChangeLyricsFontSize?: (size: number) => void;
   onSwipeTrack?: (direction: -1 | 1) => void;
   canSwipePrevTrack?: boolean;
   canSwipeNextTrack?: boolean;
@@ -158,14 +160,35 @@ export function TracksView(props: TracksViewProps) {
     activeSectionIndex, queuedSectionIndex, activeLineIndex, playheadBeat, isPlaying, tempo, showChords, lyricsFontSize,
     lineSpacing, chordFormat, activeDisplayKey, handleSectionInteractiveSelection, isMD, midiZoomSteps = 0,
     audioSource = "youtube", storedStems = [], stemMixes = [], stemWaveforms = [],
-    onToggleStemMute, onToggleStemSolo, isStemsLoading = false,
+    onToggleStemMute, onToggleStemSolo, onSetStemVolume, onChangeLyricsFontSize, isStemsLoading = false,
     onSwipeTrack, canSwipePrevTrack = false, canSwipeNextTrack = false,
   } = props;
 
+  const timelineRowRef = useRef<HTMLDivElement>(null);
   const containerRef = useRef<HTMLDivElement>(null);
-  const scrollTimeout = useRef<NodeJS.Timeout | null>(null);
-  const programmaticScrollRef = useRef<number | null>(null);
+  const playheadRef = useRef<HTMLDivElement>(null);
+  const resizeDragRef = useRef<{ pointerId: number; startX: number; startWidth: number } | null>(null);
 
+  // Gesture refs (timeline pinch/2-finger seek, section double-tap zoom, lyrics pinch/swipe, slider double-tap)
+  const timelinePointersRef = useRef(new Map<number, { x: number; y: number }>());
+  const timelinePinchRef = useRef<{
+    mode: "undecided" | "zoom" | "seek";
+    startDist: number;
+    startPpb: number;
+    anchorBeat: number;
+    startMidX: number;
+    startBeat: number;
+    pendingSeekBeat: number | null;
+  } | null>(null);
+  const suppressCanvasClickRef = useRef(false);
+  const lastSectionTapRef = useRef<{ idx: number; time: number } | null>(null);
+  const lyricsPointersRef = useRef(new Map<number, { x: number; y: number }>());
+  const lyricsPinchRef = useRef<{ startDist: number; startFontSize: number } | null>(null);
+  const lastSliderTapRef = useRef<{ stemId: string; time: number } | null>(null);
+
+  const [zoomedSectionIdx, setZoomedSectionIdx] = useState<number | null>(null);
+  const [laneHeaderWidth, setLaneHeaderWidth] = useState(144);
+  const [isResizingHeader, setIsResizingHeader] = useState(false);
   const [pixelsPerBeat, setPixelsPerBeat] = useState(40);
   const lastMidiZoomRef = useRef(0);
   const [visualActiveIndex, setVisualActiveIndex] = useState(0);
@@ -183,8 +206,19 @@ export function TracksView(props: TracksViewProps) {
   const loadProgress = useStemLoadProgress(activeSong?.id);
 
   const handleLyricsPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (!onSwipeTrack || (!canSwipePrevTrack && !canSwipeNextTrack)) return;
     if (e.pointerType === "mouse" && e.button !== 0) return;
+    lyricsPointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+
+    if (lyricsPointersRef.current.size === 2 && onChangeLyricsFontSize) {
+      const pts = Array.from(lyricsPointersRef.current.values());
+      const dist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
+      lyricsPinchRef.current = { startDist: Math.max(10, dist), startFontSize: lyricsFontSize };
+      lyricsSwipeRef.current = null;
+      setIsSwipingLyrics(false);
+      setLyricsSwipeOffsetPx(0);
+      return;
+    }
+
     lyricsSwipeRef.current = {
       pointerId: e.pointerId,
       startX: e.clientX,
@@ -196,6 +230,19 @@ export function TracksView(props: TracksViewProps) {
   };
 
   const handleLyricsPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (lyricsPointersRef.current.has(e.pointerId)) {
+      lyricsPointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    }
+
+    if (lyricsPointersRef.current.size === 2 && lyricsPinchRef.current && onChangeLyricsFontSize) {
+      const pts = Array.from(lyricsPointersRef.current.values());
+      const dist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
+      const scale = dist / lyricsPinchRef.current.startDist;
+      const nextSize = Math.round(Math.max(12, Math.min(36, lyricsPinchRef.current.startFontSize * scale)));
+      onChangeLyricsFontSize(nextSize);
+      return;
+    }
+
     const g = lyricsSwipeRef.current;
     if (!g || g.pointerId !== e.pointerId) return;
     const dx = e.clientX - g.startX;
@@ -208,8 +255,17 @@ export function TracksView(props: TracksViewProps) {
         g.axis = "vertical";
         return;
       }
+      if (!onSwipeTrack || (!canSwipePrevTrack && !canSwipeNextTrack)) return;
       g.axis = "horizontal";
       setIsSwipingLyrics(true);
+    }
+
+    if (g.axis === "vertical") {
+      if (dy < -55) {
+        lyricsSwipeRef.current = null;
+        setLyricsHidden(true);
+      }
+      return;
     }
 
     if (g.axis !== "horizontal") return;
@@ -218,6 +274,11 @@ export function TracksView(props: TracksViewProps) {
   };
 
   const finishLyricsSwipe = (e: React.PointerEvent<HTMLDivElement>) => {
+    lyricsPointersRef.current.delete(e.pointerId);
+    if (lyricsPointersRef.current.size < 2) {
+      lyricsPinchRef.current = null;
+    }
+
     const g = lyricsSwipeRef.current;
     if (!g || g.pointerId !== e.pointerId) return;
     lyricsSwipeRef.current = null;
@@ -242,17 +303,24 @@ export function TracksView(props: TracksViewProps) {
   const totalCanvasBeats = totalBeats + offsetBeats;
 
   useEffect(() => {
+    const el = containerRef.current;
+    if (!el) return;
     const handleResize = () => {
-      if (containerRef.current) {
-        const width = containerRef.current.clientWidth;
+      const width = el.clientWidth;
+      if (width > 0) {
         const optimal = width / Math.max(1, totalCanvasBeats);
         setPixelsPerBeat(optimal);
       }
     };
     handleResize();
+    const observer = typeof ResizeObserver !== "undefined" ? new ResizeObserver(handleResize) : null;
+    observer?.observe(el);
     window.addEventListener("resize", handleResize);
-    return () => window.removeEventListener("resize", handleResize);
-  }, [totalBeats, totalCanvasBeats]);
+    return () => {
+      observer?.disconnect();
+      window.removeEventListener("resize", handleResize);
+    };
+  }, [totalBeats, totalCanvasBeats, audioSource, storedStems.length]);
 
   useEffect(() => {
     const delta = midiZoomSteps - lastMidiZoomRef.current;
@@ -337,38 +405,37 @@ export function TracksView(props: TracksViewProps) {
   const lastBeatTimeRef = useRef(performance.now());
   const visualLineRef = useRef(0);
 
-  useEffect(() => {
-    if (!isPlaying && containerRef.current) {
-      const target = Math.max(0, (playheadBeat + offsetBeats) * pixelsPerBeat);
-      if (Math.abs(containerRef.current.scrollLeft - target) > 1) {
-        containerRef.current.scrollLeft = target;
-        programmaticScrollRef.current = containerRef.current.scrollLeft;
-      }
-    }
-  }, [isPlaying, playheadBeat, offsetBeats, pixelsPerBeat]);
-
   if (playheadBeat !== lastBeatRef.current) {
     lastBeatRef.current = playheadBeat;
     lastBeatTimeRef.current = performance.now();
   }
 
   useEffect(() => {
+    if (!isPlaying && playheadRef.current) {
+      const x = Math.max(0, (playheadBeat + offsetBeats) * pixelsPerBeat);
+      playheadRef.current.style.transform = `translate3d(${x}px, 0, 0)`;
+    }
+  }, [isPlaying, playheadBeat, offsetBeats, pixelsPerBeat]);
+
+  useEffect(() => {
     let rAF: number;
     const loop = () => {
-      if (containerRef.current) {
-        const { isPlaying, tempo, pixelsPerBeat, offsetBeats } = stateRef.current;
+      const container = containerRef.current;
+      if (container) {
+        const { isPlaying, tempo, pixelsPerBeat, offsetBeats, playheadBeat } = stateRef.current;
         let exactFloatBeat = lastBeatRef.current;
 
         if (isPlaying) {
           const beatDurationMs = 60000 / (tempo || 75);
           const elapsed = performance.now() - lastBeatTimeRef.current;
           exactFloatBeat = lastBeatRef.current + elapsed / beatDurationMs;
-
-          // Auto-scroll the timeline natively (shifted right by the offset pre-roll space)
-          containerRef.current.scrollLeft = (exactFloatBeat + offsetBeats) * pixelsPerBeat;
         } else {
-          // If paused, read the exact float beat directly from the user's manual scroll position
-          exactFloatBeat = (containerRef.current.scrollLeft / pixelsPerBeat) - offsetBeats;
+          exactFloatBeat = playheadBeat;
+        }
+
+        const playheadX = Math.max(0, (exactFloatBeat + offsetBeats) * pixelsPerBeat);
+        if (playheadRef.current) {
+          playheadRef.current.style.transform = `translate3d(${playheadX}px, 0, 0)`;
         }
 
         let newVisualIdx = !isPlaying
@@ -394,49 +461,151 @@ export function TracksView(props: TracksViewProps) {
     return () => cancelAnimationFrame(rAF);
   }, [flatLines, activeSectionIndex, activeLineIndex]);
 
-  // 5. Interactive Timeline Scrubbing (Clean implementation)
-  const handleTimelineScroll = () => {
-    if (isPlaying || !isMD) return;
-    if (programmaticScrollRef.current !== null) {
-      const expected = programmaticScrollRef.current;
-      programmaticScrollRef.current = null;
-      if (containerRef.current && Math.abs(containerRef.current.scrollLeft - expected) < 1) return;
+  // 5. Interactive Timeline Gestures (Pinch-to-Zoom, Two-Finger Playhead Seek, Section Double-Tap Zoom, & Tap-to-Seek)
+  const resetTimelineZoom = () => {
+    const container = containerRef.current;
+    if (!container) return;
+    const optimal = container.clientWidth / Math.max(1, totalCanvasBeats);
+    setPixelsPerBeat(optimal);
+    setZoomedSectionIdx(null);
+    container.scrollLeft = 0;
+  };
+
+  const handleSectionDoubleTapToggle = (idx: number, startBeat: number, durationBeats: number) => {
+    const container = containerRef.current;
+    if (!container || durationBeats <= 0) return;
+
+    if (zoomedSectionIdx === idx) {
+      resetTimelineZoom();
+      return;
     }
-    if (scrollTimeout.current) clearTimeout(scrollTimeout.current);
 
-    scrollTimeout.current = setTimeout(() => {
-      if (!containerRef.current) return;
-      const centerBeat = (containerRef.current.scrollLeft / pixelsPerBeat) - offsetBeats;
+    const minPpb = container.clientWidth / Math.max(1, totalCanvasBeats);
+    const maxPpb = Math.max(200, minPpb);
+    const targetPpb = Math.min(maxPpb, Math.max(minPpb, container.clientWidth / durationBeats));
+    setPixelsPerBeat(targetPpb);
+    setZoomedSectionIdx(idx);
+    requestAnimationFrame(() => {
+      if (containerRef.current) {
+        containerRef.current.scrollLeft = Math.max(0, (startBeat + offsetBeats) * targetPpb);
+      }
+    });
+  };
 
-      const targetSecIdx = getSectionIndex(centerBeat);
+  const handleTimelinePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.pointerType === "mouse") return;
+    timelinePointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
 
-      // ✅ SURGICAL FIX: Directly pass the negative/positive exact beat to the engine
-      handleSectionInteractiveSelection(targetSecIdx, undefined, Math.max(-offsetBeats, centerBeat));
-    }, 150);
+    if (timelinePointersRef.current.size === 2 && containerRef.current) {
+      suppressCanvasClickRef.current = true;
+      const pts = Array.from(timelinePointersRef.current.values());
+      const dist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
+      const midX = (pts[0].x + pts[1].x) / 2;
+      const rect = containerRef.current.getBoundingClientRect();
+      const midCanvasX = (midX - rect.left) + containerRef.current.scrollLeft;
+      timelinePinchRef.current = {
+        mode: "undecided",
+        startDist: Math.max(10, dist),
+        startPpb: pixelsPerBeat,
+        anchorBeat: midCanvasX / Math.max(0.001, pixelsPerBeat),
+        startMidX: midX,
+        startBeat: stateRef.current.playheadBeat,
+        pendingSeekBeat: null,
+      };
+    }
+  };
+
+  const handleTimelinePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!timelinePointersRef.current.has(e.pointerId)) return;
+    timelinePointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+
+    if (timelinePointersRef.current.size === 2 && timelinePinchRef.current && containerRef.current) {
+      const container = containerRef.current;
+      const pinch = timelinePinchRef.current;
+      const pts = Array.from(timelinePointersRef.current.values());
+      const dist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
+      const midX = (pts[0].x + pts[1].x) / 2;
+      const distDelta = Math.abs(dist - pinch.startDist);
+      const midDelta = midX - pinch.startMidX;
+
+      if (pinch.mode === "undecided") {
+        if (distDelta < 12 && Math.abs(midDelta) < 12) return;
+        pinch.mode = distDelta >= Math.abs(midDelta) * 0.9 ? "zoom" : "seek";
+      }
+
+      if (pinch.mode === "seek") {
+        if (!isMD) return;
+        const deltaBeats = midDelta / Math.max(0.001, pixelsPerBeat);
+        const nextBeat = Math.max(-offsetBeats, Math.min(totalBeats, pinch.startBeat + deltaBeats));
+        pinch.pendingSeekBeat = nextBeat;
+        if (playheadRef.current) {
+          const x = Math.max(0, (nextBeat + offsetBeats) * pixelsPerBeat);
+          playheadRef.current.style.transform = `translate3d(${x}px, 0, 0)`;
+        }
+        return;
+      }
+
+      const rect = container.getBoundingClientRect();
+      const minPpb = container.clientWidth / Math.max(1, totalCanvasBeats);
+      const maxPpb = Math.max(200, minPpb);
+      const scale = dist / pinch.startDist;
+      const nextPpb = Math.min(maxPpb, Math.max(minPpb, pinch.startPpb * scale));
+
+      setPixelsPerBeat(nextPpb);
+      setZoomedSectionIdx(null);
+      const targetScrollLeft = (pinch.anchorBeat * nextPpb) - (midX - rect.left);
+      container.scrollLeft = Math.max(0, targetScrollLeft);
+    }
+  };
+
+  const handleTimelinePointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
+    timelinePointersRef.current.delete(e.pointerId);
+    if (timelinePointersRef.current.size < 2 && timelinePinchRef.current) {
+      const pendingBeat = timelinePinchRef.current.pendingSeekBeat;
+      timelinePinchRef.current = null;
+      if (pendingBeat !== null && isMD) {
+        const targetSecIdx = getSectionIndex(pendingBeat);
+        handleSectionInteractiveSelection(targetSecIdx, undefined, pendingBeat);
+      }
+    }
+    if (timelinePointersRef.current.size === 0 && suppressCanvasClickRef.current) {
+      window.setTimeout(() => {
+        suppressCanvasClickRef.current = false;
+      }, 120);
+    }
+  };
+
+  const handleTimelineWheel = (e: React.WheelEvent<HTMLDivElement>) => {
+    if (!e.ctrlKey && !e.metaKey) return;
+    const container = containerRef.current;
+    if (!container) return;
+    e.preventDefault();
+    const rect = container.getBoundingClientRect();
+    const pointerX = e.clientX - rect.left;
+    const anchorBeat = (pointerX + container.scrollLeft) / Math.max(0.001, pixelsPerBeat);
+    const minPpb = container.clientWidth / Math.max(1, totalCanvasBeats);
+    const maxPpb = Math.max(200, minPpb);
+    const factor = e.deltaY < 0 ? 1.12 : 0.89;
+    const nextPpb = Math.min(maxPpb, Math.max(minPpb, pixelsPerBeat * factor));
+    setPixelsPerBeat(nextPpb);
+    setZoomedSectionIdx(null);
+    container.scrollLeft = Math.max(0, (anchorBeat * nextPpb) - pointerX);
   };
 
   const handleCanvasClick = (e: React.MouseEvent<HTMLDivElement>) => {
-    if (!isMD) return;
+    if (suppressCanvasClickRef.current) return;
+    if (!isMD || !containerRef.current) return;
 
-    const rect = containerRef.current!.getBoundingClientRect();
-    const clickX = e.clientX - rect.left;
-    const centerX = rect.width / 2;
-
-    const currentCenterBeat = (containerRef.current!.scrollLeft / pixelsPerBeat) - offsetBeats;
-
-    // ✅ SURGICAL FIX: Directly calculate the exact sub-beat clicked
-    const clickedBeat = Math.max(-offsetBeats, currentCenterBeat + ((clickX - centerX) / pixelsPerBeat));
-
+    const rect = containerRef.current.getBoundingClientRect();
+    const clickXInCanvas = (e.clientX - rect.left) + containerRef.current.scrollLeft;
+    const clickedBeat = Math.max(-offsetBeats, (clickXInCanvas / pixelsPerBeat) - offsetBeats);
     const targetSecIdx = getSectionIndex(clickedBeat);
 
-    handleSectionInteractiveSelection(targetSecIdx, undefined, clickedBeat);
-
-    if (containerRef.current) {
-      containerRef.current.scrollTo({
-        left: (clickedBeat + offsetBeats) * pixelsPerBeat,
-        behavior: 'smooth'
-      });
+    if (playheadRef.current) {
+      playheadRef.current.style.transform = `translate3d(${Math.max(0, clickXInCanvas)}px, 0, 0)`;
     }
+
+    handleSectionInteractiveSelection(targetSecIdx, undefined, clickedBeat);
   };
 
   const totalMeasures = Math.ceil(totalBeats / quarterBeatsPerMeasure);
@@ -465,7 +634,7 @@ export function TracksView(props: TracksViewProps) {
           </div>
         </div>
       )}
-      {!lyricsHidden && !isPlaying && (
+      {!lyricsHidden && (
         <button
           type="button"
           aria-label="Hide lyrics"
@@ -581,12 +750,19 @@ export function TracksView(props: TracksViewProps) {
           <>
             {/* --- TIMELINE RIBBON & MULTI-LANE STEMS --- */}
             <div
-              className={`bg-[#18181b] border-y border-[#27272a] shadow-[0_0_40px_rgba(0,0,0,0.5)] relative flex flex-col ${hasStemLanes ? "flex-1 min-h-[150px]" : "shrink-0"}`}
+              ref={timelineRowRef}
+              className={`bg-[#18181b] border-y border-[#27272a] shadow-[0_0_40px_rgba(0,0,0,0.5)] relative flex flex-row ${hasStemLanes ? "flex-1 min-h-[150px]" : "shrink-0"}`}
               style={hasStemLanes ? undefined : { height: `${ribbonHeight}px` }}
             >
               {/* LEFT LANE HEADERS (when multi-lane stems are active) */}
               {hasStemLanes && (
-                <div className="absolute left-0 top-6 bottom-0 z-40 w-[108px] sm:w-[132px] bg-[#121215]/95 backdrop-blur-md border-r border-white/10 flex flex-col pointer-events-auto">
+                <div
+                  className="relative shrink-0 z-40 bg-[#121215] border-r border-white/10 flex flex-col pointer-events-auto select-none"
+                  style={{ width: `${laneHeaderWidth}px`, maxWidth: "50%" }}
+                >
+                  <div className="h-6 shrink-0 border-b border-[#27272a] px-2.5 flex items-center">
+                    <span className="text-[8px] font-mono font-bold uppercase tracking-widest text-zinc-500">Bars</span>
+                  </div>
                   <div className="h-[56px] shrink-0 border-b border-white/10 px-2.5 flex items-center">
                     <span className="text-[9px] font-black uppercase tracking-widest text-zinc-400">Sections</span>
                   </div>
@@ -594,65 +770,147 @@ export function TracksView(props: TracksViewProps) {
                     {activeStemLanes.map((lane) => {
                       const isMuted = lane.mix?.muted ?? false;
                       const isSoloed = lane.mix?.solo ?? false;
+                      const volume = lane.mix?.volume ?? 1;
                       return (
-                        <div key={lane.slot} className="flex-1 min-h-0 px-2 flex items-center justify-between gap-1 bg-[#141418]">
-                          <div className="flex items-center gap-1.5 min-w-0">
-                            <span className="w-1.5 h-5 rounded-full shrink-0" style={{ backgroundColor: lane.accent }} />
-                            <span className={`text-[10px] font-black uppercase tracking-wider truncate ${lane.badgeText}`}>
-                              {lane.label}
-                            </span>
+                        <div key={lane.slot} className="flex-1 min-h-0 px-2 py-1 flex flex-col justify-center gap-1 bg-[#141418]">
+                          <div className="flex items-center justify-between gap-1 min-w-0">
+                            <div className="flex items-center gap-1.5 min-w-0">
+                              <span className="w-1.5 h-4 rounded-full shrink-0" style={{ backgroundColor: lane.accent }} />
+                              <span className={`text-[10px] font-black uppercase tracking-wider truncate ${lane.badgeText}`}>
+                                {lane.label}
+                              </span>
+                            </div>
+                            {lane.stem && (
+                              <div className="flex items-center gap-1 shrink-0">
+                                <button
+                                  type="button"
+                                  aria-label={`Mute ${lane.label}`}
+                                  onClick={(e) => { e.stopPropagation(); onToggleStemMute?.(lane.stem!.stemId); }}
+                                  className={`w-5 h-5 rounded text-[9px] font-black transition-colors cursor-pointer ${
+                                    isMuted ? "bg-amber-500 text-white" : "bg-zinc-800 text-zinc-400 hover:bg-zinc-700"
+                                  }`}
+                                >
+                                  M
+                                </button>
+                                <button
+                                  type="button"
+                                  aria-label={`Solo ${lane.label}`}
+                                  onClick={(e) => { e.stopPropagation(); onToggleStemSolo?.(lane.stem!.stemId); }}
+                                  className={`w-5 h-5 rounded text-[9px] font-black transition-colors cursor-pointer ${
+                                    isSoloed ? "bg-cyan-500 text-zinc-950" : "bg-zinc-800 text-zinc-400 hover:bg-zinc-700"
+                                  }`}
+                                >
+                                  S
+                                </button>
+                              </div>
+                            )}
                           </div>
                           {lane.stem && (
-                            <div className="flex items-center gap-1 shrink-0">
-                              <button
-                                type="button"
-                                aria-label={`Mute ${lane.label}`}
-                                onClick={(e) => { e.stopPropagation(); onToggleStemMute?.(lane.stem!.stemId); }}
-                                className={`w-5 h-5 rounded text-[9px] font-black transition-colors cursor-pointer ${
-                                  isMuted ? "bg-amber-500 text-white" : "bg-zinc-800 text-zinc-400 hover:bg-zinc-700"
-                                }`}
-                              >
-                                M
-                              </button>
-                              <button
-                                type="button"
-                                aria-label={`Solo ${lane.label}`}
-                                onClick={(e) => { e.stopPropagation(); onToggleStemSolo?.(lane.stem!.stemId); }}
-                                className={`w-5 h-5 rounded text-[9px] font-black transition-colors cursor-pointer ${
-                                  isSoloed ? "bg-cyan-500 text-zinc-950" : "bg-zinc-800 text-zinc-400 hover:bg-zinc-700"
-                                }`}
-                              >
-                                S
-                              </button>
+                            <div
+                              className="flex items-center gap-1.5 min-w-0"
+                              onClick={(e) => e.stopPropagation()}
+                              onPointerDown={(e) => e.stopPropagation()}
+                            >
+                              <input
+                                type="range"
+                                min={0}
+                                max={1}
+                                step={0.01}
+                                value={isMuted ? 0 : volume}
+                                aria-label={`${lane.label} volume`}
+                                title="Double-tap to reset to 100%"
+                                onDoubleClick={() => onSetStemVolume?.(lane.stem!.stemId, 1)}
+                                onPointerUp={() => {
+                                  const now = performance.now();
+                                  const prev = lastSliderTapRef.current;
+                                  if (prev && prev.stemId === lane.stem!.stemId && now - prev.time < 280) {
+                                    lastSliderTapRef.current = null;
+                                    onSetStemVolume?.(lane.stem!.stemId, 1);
+                                  } else {
+                                    lastSliderTapRef.current = { stemId: lane.stem!.stemId, time: now };
+                                  }
+                                }}
+                                onChange={(e) => onSetStemVolume?.(lane.stem!.stemId, parseFloat(e.target.value))}
+                                className="w-full h-1.5 rounded-full appearance-none bg-zinc-800 cursor-pointer"
+                                style={{ accentColor: lane.accent }}
+                              />
                             </div>
                           )}
                         </div>
                       );
                     })}
                   </div>
+
+                  {/* DRAGGABLE RIGHT EDGE HANDLE (extends up to 50% of screen width) */}
+                  <div
+                    role="separator"
+                    aria-orientation="vertical"
+                    aria-label="Resize stem lane header width"
+                    onPointerDown={(e) => {
+                      e.stopPropagation();
+                      e.currentTarget.setPointerCapture(e.pointerId);
+                      resizeDragRef.current = {
+                        pointerId: e.pointerId,
+                        startX: e.clientX,
+                        startWidth: laneHeaderWidth,
+                      };
+                      setIsResizingHeader(true);
+                    }}
+                    onPointerMove={(e) => {
+                      const drag = resizeDragRef.current;
+                      if (!drag || drag.pointerId !== e.pointerId) return;
+                      const totalWidth = timelineRowRef.current?.clientWidth || window.innerWidth;
+                      const maxWidth = Math.max(120, Math.floor(totalWidth * 0.5));
+                      const nextWidth = Math.max(108, Math.min(maxWidth, drag.startWidth + (e.clientX - drag.startX)));
+                      setLaneHeaderWidth(nextWidth);
+                    }}
+                    onPointerUp={(e) => {
+                      if (resizeDragRef.current?.pointerId === e.pointerId) {
+                        resizeDragRef.current = null;
+                        setIsResizingHeader(false);
+                      }
+                    }}
+                    onPointerCancel={() => {
+                      resizeDragRef.current = null;
+                      setIsResizingHeader(false);
+                    }}
+                    className={`absolute top-0 bottom-0 -right-1.5 w-3 z-50 cursor-col-resize touch-none flex items-center justify-center group ${
+                      isResizingHeader ? "bg-white/15" : "hover:bg-white/10"
+                    }`}
+                  >
+                    <div className={`w-[2px] h-10 rounded-full transition-colors ${isResizingHeader ? "bg-white" : "bg-white/25 group-hover:bg-white/70"}`} />
+                  </div>
                 </div>
               )}
 
-              {/* PLAYHEAD ANCHOR */}
-              <div className="absolute top-0 bottom-0 left-1/2 w-[2px] bg-red-500 z-50 pointer-events-none transform -translate-x-1/2 shadow-[0_0_12px_rgba(239,68,68,0.9)]">
-                <div className="absolute top-0 left-1/2 transform -translate-x-1/2 w-0 h-0 border-l-[6px] border-r-[6px] border-t-[8px] border-l-transparent border-r-transparent border-t-red-500" />
-                <div className="absolute bottom-0 left-1/2 transform -translate-x-1/2 w-0 h-0 border-l-[6px] border-r-[6px] border-b-[8px] border-l-transparent border-r-transparent border-b-red-500" />
-              </div>
-
-              {/* NATIVE SCROLL CANVAS */}
+              {/* NATIVE SCROLL CANVAS (starts flush at the edge of the lane names) */}
               <div
                 ref={containerRef}
-                onScroll={handleTimelineScroll}
-                className={`absolute inset-0 overflow-x-auto overflow-y-hidden custom-scrollbar ${isPlaying ? 'pointer-events-none' : isMD ? 'cursor-grab active:cursor-grabbing' : ''}`}
-                style={{ scrollBehavior: 'auto' }}
+                onPointerDown={handleTimelinePointerDown}
+                onPointerMove={handleTimelinePointerMove}
+                onPointerUp={handleTimelinePointerUp}
+                onPointerCancel={handleTimelinePointerUp}
+                onWheel={handleTimelineWheel}
+                className={`relative flex-1 min-w-0 h-full overflow-x-auto overflow-y-hidden custom-scrollbar touch-pan-x ${isMD ? "cursor-pointer" : ""}`}
+                style={{ scrollBehavior: "auto" }}
               >
                 <div
-                  className="h-full relative"
-                  style={{ width: `${totalCanvasBeats * pixelsPerBeat}px`, paddingLeft: '50vw', paddingRight: '50vw', boxSizing: 'content-box' }}
+                  className="h-full relative min-w-full"
+                  style={{ width: `${totalCanvasBeats * pixelsPerBeat}px` }}
                   onClick={handleCanvasClick}
                 >
+                  {/* MOVING PLAYHEAD GUIDE (crisp high-contrast white, no blur) */}
+                  <div
+                    ref={playheadRef}
+                    className="absolute top-0 bottom-0 left-0 w-[2px] bg-white z-50 pointer-events-none will-change-transform"
+                    style={{ transform: `translate3d(${Math.max(0, (playheadBeat + offsetBeats) * pixelsPerBeat)}px, 0, 0)` }}
+                  >
+                    <div className="absolute top-0 left-1/2 -translate-x-1/2 w-0 h-0 border-l-[6px] border-r-[6px] border-t-[8px] border-l-transparent border-r-transparent border-t-white" />
+                    <div className="absolute bottom-0 left-1/2 -translate-x-1/2 w-0 h-0 border-l-[6px] border-r-[6px] border-b-[8px] border-l-transparent border-r-transparent border-b-white" />
+                  </div>
+
                   {/* 1. Bar Numbers Layer */}
-                  <div className="absolute top-0 h-6 border-b border-[#27272a] flex items-end" style={{ left: '50vw', width: `${totalCanvasBeats * pixelsPerBeat}px` }}>
+                  <div className="absolute top-0 left-0 h-6 border-b border-[#27272a] flex items-end" style={{ width: `${totalCanvasBeats * pixelsPerBeat}px` }}>
                     {Array.from({ length: totalRenderMeasures }).map((_, i) => {
                       const mIdx = i - preRollMeasures;
                       const beatPos = mIdx * quarterBeatsPerMeasure;
@@ -672,8 +930,8 @@ export function TracksView(props: TracksViewProps) {
 
                   {/* 2. Section Blocks Layer */}
                   <div
-                    className={`absolute top-6 ${hasStemLanes ? "h-[56px] border-b border-white/10" : "bottom-4"}`}
-                    style={{ left: '50vw', width: `${totalCanvasBeats * pixelsPerBeat}px` }}
+                    className={`absolute top-6 left-0 ${hasStemLanes ? "h-[56px] border-b border-white/10" : "bottom-4"}`}
+                    style={{ width: `${totalCanvasBeats * pixelsPerBeat}px` }}
                   >
                     {/* 🟡 Empty Offset Pre-Roll Lane */}
                     {offsetBeats > 0 && (
@@ -705,6 +963,17 @@ export function TracksView(props: TracksViewProps) {
                       return (
                         <div
                           key={`track-sec-${idx}`}
+                          onClick={(e) => {
+                            const now = performance.now();
+                            const prev = lastSectionTapRef.current;
+                            if (prev && prev.idx === idx && now - prev.time < 300) {
+                              e.stopPropagation();
+                              lastSectionTapRef.current = null;
+                              handleSectionDoubleTapToggle(idx, startBeat, durationBeats);
+                              return;
+                            }
+                            lastSectionTapRef.current = { idx, time: now };
+                          }}
                           className={`absolute top-1 bottom-1 rounded-md overflow-hidden transition-all duration-200 border ${
                             isSecActive
                               ? 'opacity-100 z-20 shadow-[0_0_15px_rgba(255,255,255,0.15)] scale-y-[1.05] border-white/50'
@@ -745,8 +1014,8 @@ export function TracksView(props: TracksViewProps) {
                   {/* 3. Multi-Lane Stems with Waveforms (up to 6 lanes) */}
                   {hasStemLanes && (
                     <div
-                      className="absolute top-[80px] bottom-0 flex flex-col divide-y divide-white/5"
-                      style={{ left: '50vw', width: `${totalCanvasBeats * pixelsPerBeat}px` }}
+                      className="absolute top-[80px] left-0 bottom-0 flex flex-col divide-y divide-white/5"
+                      style={{ width: `${totalCanvasBeats * pixelsPerBeat}px` }}
                     >
                       {activeStemLanes.map((lane) => {
                         const stemDurationSecs = lane.waveform?.durationSeconds ?? 0;

@@ -26,6 +26,7 @@ interface SetlistSheetCarouselProps {
   activeDisplayKey: string;
   showChords: boolean;
   lyricsFontSize: number;
+  onChangeLyricsFontSize?: (size: number) => void;
   lineSpacing: number;
   chordFormat: "Key" | "Numbers";
   getSectionDurationString: (sectionName: string, sectionIdx?: number) => string;
@@ -51,6 +52,7 @@ export function SetlistSheetCarousel({
   activeDisplayKey,
   showChords,
   lyricsFontSize,
+  onChangeLyricsFontSize,
   lineSpacing,
   chordFormat,
   getSectionDurationString,
@@ -258,6 +260,7 @@ export function SetlistSheetCarousel({
                 activeLineIndex={isActive ? activeLineIndex : 0}
                 showChords={showChords}
                 lyricsFontSize={lyricsFontSize}
+                onChangeLyricsFontSize={onChangeLyricsFontSize}
                 lineSpacing={lineSpacing}
                 chordFormat={chordFormat}
                 activeDisplayKey={isActive ? activeDisplayKey : trackAst.displayKey}

@@ -7,8 +7,10 @@ import { createClient } from "@supabase/supabase-js";
 
 const rootDir = process.cwd();
 const distDir = path.join(rootDir, "dist-ota");
+const archiveDir = path.join(rootDir, "ota-archive");
 const manifestPath = path.join(distDir, "manifest.json");
 const packScriptPath = path.join(rootDir, "scripts", "ota-pack.mjs");
+const MAX_REMOTE_ZIPS = 3;
 
 function loadEnvFiles() {
   const initialEnvKeys = new Set(Object.keys(process.env));
@@ -142,9 +144,57 @@ if (includeApk) {
   await uploadObject(apkRemoteName, apkBuffer, "application/vnd.android.package-archive", "3600");
 }
 
+fs.mkdirSync(archiveDir, { recursive: true });
+const archiveZipPath = path.join(archiveDir, zipFileName);
+fs.copyFileSync(zipPath, archiveZipPath);
+console.log(`  Archived local copy to ota-archive/${zipFileName}`);
+
 console.log("  2/2 Overwriting manifest.json (upsert: true, cacheControl: 0)...");
 const manifestBuffer = fs.readFileSync(manifestPath);
 await uploadObject("manifest.json", manifestBuffer, "application/json", "0");
+
+function parseVersionTuple(fileName) {
+  const match = fileName.match(/(\d+)\.(\d+)\.(\d+)/);
+  if (!match) return [0, 0, 0];
+  return [Number(match[1]), Number(match[2]), Number(match[3])];
+}
+
+function compareVersionsDesc(a, b) {
+  const va = parseVersionTuple(a);
+  const vb = parseVersionTuple(b);
+  for (let i = 0; i < 3; i += 1) {
+    if (va[i] !== vb[i]) return vb[i] - va[i];
+  }
+  return b.localeCompare(a);
+}
+
+console.log(`  Pruning remote '${bucketName}' bucket to latest ${MAX_REMOTE_ZIPS} zips...`);
+const { data: remoteObjects, error: listError } = await supabase.storage
+  .from(bucketName)
+  .list("", { limit: 200, sortBy: { column: "name", order: "desc" } });
+
+if (listError) {
+  console.warn(`  Warning: could not list '${bucketName}' for retention cleanup: ${listError.message}`);
+} else {
+  const remoteZips = (remoteObjects || [])
+    .map((obj) => obj?.name)
+    .filter((name) => typeof name === "string" && /^onpraise-ota-.*\.zip$/i.test(name))
+    .sort(compareVersionsDesc);
+
+  const keepSet = new Set([zipFileName, ...remoteZips.slice(0, MAX_REMOTE_ZIPS)]);
+  const staleZips = remoteZips.filter((name) => !keepSet.has(name));
+
+  if (staleZips.length > 0) {
+    const { error: removeError } = await supabase.storage.from(bucketName).remove(staleZips);
+    if (removeError) {
+      console.warn(`  Warning: could not delete stale zips (${staleZips.join(", ")}): ${removeError.message}`);
+    } else {
+      console.log(`  Removed old remote zips: ${staleZips.join(", ")}`);
+    }
+  } else {
+    console.log("  No stale remote zips to remove.");
+  }
+}
 
 const liveManifestUrl = `${supabaseUrl}/storage/v1/object/public/${bucketName}/manifest.json`;
 const verifyRes = await fetch(`${liveManifestUrl}?t=${Date.now()}`, { cache: "no-store" });

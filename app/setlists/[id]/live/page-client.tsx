@@ -3892,6 +3892,8 @@ export default function SetlistPerformanceRoomPage() {
           sectionTimings={activeSong?.section_timings}
           currentSectionIndex={currentSectionIndex}
           activeLineIndex={activeLineIndex}
+          lyricsFontSize={lyricsFontSize}
+          onChangeLyricsFontSize={setLyricsFontSize}
           onSelectLine={(targetSectionIndex, targetLineIndex, targetRepeatIndex = 0) => {
             if (!hasCurrentPlaybackAuthority()) {
               setIsMdLockModalOpen(true);
@@ -3966,7 +3968,7 @@ export default function SetlistPerformanceRoomPage() {
             upcomingTrackItem={tracksList[currentTrackIndex + 1] || null}
             handleSectionInteractiveSelection={handleSectionInteractiveSelection}
             handleUserSelectTrackBadge={handleUserSelectTrackBadge}
-            showChords={showChords} lyricsFontSize={lyricsFontSize} lineSpacing={lineSpacing}
+            showChords={showChords} lyricsFontSize={lyricsFontSize} onChangeLyricsFontSize={setLyricsFontSize} lineSpacing={lineSpacing}
             isPlayingFlow={isPlayingFlow}
           />
         </div>
@@ -4002,6 +4004,8 @@ export default function SetlistPerformanceRoomPage() {
              stemWaveforms={multitrack.waveforms}
              onToggleStemMute={multitrack.toggleStemMute}
              onToggleStemSolo={multitrack.toggleStemSolo}
+             onSetStemVolume={multitrack.setStemVolume}
+             onChangeLyricsFontSize={setLyricsFontSize}
              canSwipePrevTrack={currentTrackIndex > 0}
              canSwipeNextTrack={currentTrackIndex < tracksList.length - 1}
              onSwipeTrack={(direction) => {
@@ -4027,6 +4031,7 @@ export default function SetlistPerformanceRoomPage() {
           activeDisplayKey={activeDisplayKey}
           showChords={showChords}
           lyricsFontSize={lyricsFontSize}
+          onChangeLyricsFontSize={setLyricsFontSize}
           lineSpacing={lineSpacing}
           chordFormat={chordFormat}
           getSectionDurationString={getSectionDurationString}

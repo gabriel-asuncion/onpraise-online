@@ -42,7 +42,10 @@ export default function SongDashboardPage() {
   const [isDeleting, setIsDeleting] = useState<string | null>(null);
 
   const fetchMySongs = async () => {
-    if (!simulatedUserId || simulatedUserId === "00000000-0000-0000-0000-000000000000") return;
+    if (!simulatedUserId || simulatedUserId === "00000000-0000-0000-0000-000000000000") {
+      setLoading(false);
+      return;
+    }
     try {
       const { data, error } = await supabase
         .from("songs")
