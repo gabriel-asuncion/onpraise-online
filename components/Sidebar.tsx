@@ -64,6 +64,7 @@ export default function Sidebar({ isNavVisible }: { isNavVisible: boolean }) {
     status: otaStatus,
     errorMessage: otaError,
     manifest: otaManifest,
+    patchHistory,
     readyUpdate,
     apkUpdate,
     checkForUpdates,
@@ -970,30 +971,14 @@ export default function Sidebar({ isNavVisible }: { isNavVisible: boolean }) {
                         </p>
                       )}
 
-                      {otaManifest && otaManifest.changelog.length > 0 && (
-                        <div className="space-y-1.5">
-                          <button
-                            type="button"
-                            onClick={() => setShowReleaseNotes((prev) => !prev)}
-                            className="text-[10px] font-black uppercase tracking-wider text-primary hover:underline cursor-pointer"
-                          >
-                            {showReleaseNotes
-                              ? `Hide v${otaManifest.version} Patch Notes`
-                              : `View v${otaManifest.version} Patch Notes`}
-                          </button>
-                          {showReleaseNotes && (
-                            <div className="rounded-lg border border-outline-variant/40 bg-surface p-2.5 text-xs text-on-surface-variant">
-                              {otaManifest.title && (
-                                <p className="font-extrabold text-on-surface mb-1">{otaManifest.title}</p>
-                              )}
-                              <ul className="list-disc space-y-0.5 pl-4 text-[11px]">
-                                {otaManifest.changelog.map((item) => (
-                                  <li key={item}>{item}</li>
-                                ))}
-                              </ul>
-                            </div>
-                          )}
-                        </div>
+                      {patchHistory.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => setShowReleaseNotes(true)}
+                          className="text-[10px] font-black uppercase tracking-wider text-primary hover:underline cursor-pointer"
+                        >
+                          View Patch Notes ({patchHistory.length})
+                        </button>
                       )}
 
                       {isNativeAppShell && (
@@ -1052,6 +1037,65 @@ export default function Sidebar({ isNavVisible }: { isNavVisible: boolean }) {
             )}
 
           </div>
+
+          {showReleaseNotes && (
+            <div
+              className="fixed inset-0 z-[250000] flex items-center justify-center bg-black/75 backdrop-blur-sm p-4 animate-in fade-in duration-150"
+              onClick={() => setShowReleaseNotes(false)}
+            >
+              <div
+                role="dialog"
+                aria-modal="true"
+                aria-labelledby="patch-notes-modal-title"
+                onClick={(e) => e.stopPropagation()}
+                className="w-full max-w-lg max-h-[80vh] flex flex-col rounded-2xl border border-outline-variant bg-surface-container shadow-2xl overflow-hidden animate-in zoom-in-95 duration-200"
+              >
+                <div className="flex items-center justify-between gap-3 border-b border-outline-variant/30 px-5 py-4 shrink-0">
+                  <div>
+                    <h3 id="patch-notes-modal-title" className="text-base font-black tracking-tight text-on-surface">
+                      Patch Notes
+                    </h3>
+                    <p className="text-[11px] font-semibold text-on-surface-variant">
+                      Full release history for OnPraise Online
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setShowReleaseNotes(false)}
+                    aria-label="Close patch notes"
+                    className="w-8 h-8 rounded-full bg-surface-container-high text-on-surface-variant text-xs font-bold border border-outline-variant flex items-center justify-center hover:text-on-surface hover:bg-surface-bright transition-colors cursor-pointer"
+                  >
+                    ✕
+                  </button>
+                </div>
+
+                <div className="flex-1 overflow-y-auto custom-scrollbar p-5 space-y-6">
+                  {patchHistory.map((release) => (
+                    <section key={release.version} className="space-y-2.5 border-b border-outline-variant/20 pb-5 last:border-b-0 last:pb-0">
+                      <div className="flex items-baseline justify-between gap-2">
+                        <h4 className="text-sm font-black tracking-tight text-on-surface">
+                          What change in {release.version}
+                        </h4>
+                        {release.releaseDate && (
+                          <span className="font-mono text-[10px] font-bold text-on-surface-variant shrink-0">
+                            {release.releaseDate}
+                          </span>
+                        )}
+                      </div>
+                      <ul className="space-y-1.5 text-xs text-on-surface-variant">
+                        {release.changelog.map((item, idx) => (
+                          <li key={`${release.version}-${idx}`} className="flex items-start gap-2 leading-relaxed">
+                            <span className="text-primary font-black shrink-0">-</span>
+                            <span>{item}</span>
+                          </li>
+                        ))}
+                      </ul>
+                    </section>
+                  ))}
+                </div>
+              </div>
+            </div>
+          )}
         </div>
       )}
     </>

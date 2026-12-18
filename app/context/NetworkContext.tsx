@@ -7,17 +7,39 @@ import { isNativeApp } from "../../lib/native-platform";
 interface NetworkContextValue {
   isOnline: boolean;
   isNetworkReady: boolean;
+  isOfflineSimulated: boolean;
+  setIsOfflineSimulated: (offline: boolean) => void;
   openNoConnectionModal: (featureName?: string) => void;
   reportConnectionFailure: () => void;
   reportConnectionRestored: () => void;
 }
+
+const OFFLINE_SIM_STORAGE_KEY = "onpraise_dev_offline_sim";
 
 const NetworkContext = createContext<NetworkContextValue | null>(null);
 
 export function NetworkProvider({ children }: { children: React.ReactNode }) {
   const [isOnline, setIsOnline] = useState(true);
   const [isNetworkReady, setIsNetworkReady] = useState(false);
+  const [isOfflineSimulated, setIsOfflineSimulatedState] = useState(false);
   const [blockedFeature, setBlockedFeature] = useState<string | null>(null);
+
+  useEffect(() => {
+    try {
+      if (sessionStorage.getItem(OFFLINE_SIM_STORAGE_KEY) === "true") {
+        setIsOfflineSimulatedState(true);
+      }
+    } catch {}
+  }, []);
+
+  const setIsOfflineSimulated = useCallback((offline: boolean) => {
+    setIsOfflineSimulatedState(offline);
+    try {
+      if (offline) sessionStorage.setItem(OFFLINE_SIM_STORAGE_KEY, "true");
+      else sessionStorage.removeItem(OFFLINE_SIM_STORAGE_KEY);
+    } catch {}
+  }, []);
+
   const openNoConnectionModal = useCallback((featureName?: string) => {
     setBlockedFeature(featureName || "This feature");
   }, []);
@@ -59,8 +81,20 @@ export function NetworkProvider({ children }: { children: React.ReactNode }) {
     };
   }, []);
 
+  const effectiveIsOnline = isOfflineSimulated ? false : isOnline;
+
   return (
-    <NetworkContext.Provider value={{ isOnline, isNetworkReady, openNoConnectionModal, reportConnectionFailure, reportConnectionRestored }}>
+    <NetworkContext.Provider
+      value={{
+        isOnline: effectiveIsOnline,
+        isNetworkReady,
+        isOfflineSimulated,
+        setIsOfflineSimulated,
+        openNoConnectionModal,
+        reportConnectionFailure,
+        reportConnectionRestored,
+      }}
+    >
       {children}
       {blockedFeature && (
         <div className="fixed inset-0 z-[1000000] flex items-center justify-center bg-black/70 p-6" role="presentation">

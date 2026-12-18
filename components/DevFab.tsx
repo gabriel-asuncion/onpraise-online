@@ -2,6 +2,7 @@
 
 import { useState, useEffect } from "react";
 import { useEngine, type RoleType } from "../app/context/EngineContext";
+import { useOnlineStatus } from "../app/context/NetworkContext";
 import { createClient } from "../utils/supabase/client";
 
 interface DBProfileRow {
@@ -22,6 +23,7 @@ const AVAILABLE_MINISTRY_POSITIONS = ["VAST", "Pastor", "Dancer", "Musician", "B
 export default function DevFab() {
   const supabase = createClient();
   const { simulatedRole, setSimulatedRole } = useEngine();
+  const { isOfflineSimulated, setIsOfflineSimulated } = useOnlineStatus();
   
   // Viewport Draggable Drag and Drop States
   const [isOpen, setIsOpen] = useState(false);
@@ -229,7 +231,7 @@ export default function DevFab() {
   if (position.x === 0 && position.y === 0) return null;
 
   const popupWidth = 250;
-  const popupHeight = 155;
+  const popupHeight = 205;
   const computedLeft = Math.min(dimensions.width - popupWidth - 24, Math.max(16, position.x - 95));
   const isTopHalf = position.y < dimensions.height / 2;
   const computedTop = isTopHalf ? position.y + 68 : Math.max(16, position.y - popupHeight - 16);
@@ -243,7 +245,7 @@ export default function DevFab() {
         >
           <div className="flex items-center justify-between border-b border-zinc-800 pb-2">
             <div className="flex items-center gap-1.5">
-              <span className="w-2 h-2 rounded-full bg-blue-500 animate-pulse" />
+              <span className={`w-2 h-2 rounded-full animate-pulse ${isOfflineSimulated ? "bg-amber-400" : "bg-blue-500"}`} />
               <h5 className="text-[11px] font-black uppercase tracking-wider text-zinc-400">Dev Simulation Context</h5>
             </div>
           </div>
@@ -274,7 +276,31 @@ export default function DevFab() {
           </button>
           </div>
 
-          
+          <div className="flex items-center justify-between border-t border-zinc-800 pt-2.5 text-xs font-bold">
+            <div className="flex items-center gap-2">
+              <span className={`material-symbols-outlined text-[16px] ${isOfflineSimulated ? "text-amber-400" : "text-zinc-400"}`}>
+                {isOfflineSimulated ? "wifi_off" : "wifi"}
+              </span>
+              <span className={isOfflineSimulated ? "text-amber-300" : "text-zinc-300"}>
+                Offline Mode
+              </span>
+            </div>
+            <button
+              type="button"
+              role="switch"
+              aria-checked={isOfflineSimulated}
+              onClick={() => setIsOfflineSimulated(!isOfflineSimulated)}
+              className={`relative inline-flex h-6 w-11 items-center rounded-full p-0.5 transition-colors cursor-pointer ${
+                isOfflineSimulated ? "bg-amber-500" : "bg-zinc-700"
+              }`}
+            >
+              <span
+                className={`inline-block h-5 w-5 transform rounded-full bg-white shadow transition-transform ${
+                  isOfflineSimulated ? "translate-x-5" : "translate-x-0"
+                }`}
+              />
+            </button>
+          </div>
         </div>
       )}
 
@@ -535,7 +561,7 @@ export default function DevFab() {
           style={{ left: `${position.x}px`, top: `${position.y}px` }}
           className={`fixed w-14 h-14 rounded-full bg-[#0c1527] border border-zinc-800 text-white flex items-center justify-center shadow-2xl z-[999998] select-none transition-transform hover:scale-105 active:scale-95 duration-75 touch-none ${
             isDragging ? "cursor-grabbing opacity-75" : "cursor-grab"
-          } ${isOpen || isGlobalModalOpen ? "ring-4 ring-blue-500/30 border-blue-500 bg-zinc-950" : ""}`}
+          } ${isOfflineSimulated ? "ring-4 ring-amber-500/40 border-amber-400" : isOpen || isGlobalModalOpen ? "ring-4 ring-blue-500/30 border-blue-500 bg-zinc-950" : ""}`}
           title="Drag anywhere to reposition workspace tools. Click once to pull up global configuration panel overrides."
         >
           {/* ✅ SURGICAL FIX: Action Required Badge now uses 24hr logic */}

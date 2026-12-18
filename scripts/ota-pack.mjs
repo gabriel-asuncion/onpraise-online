@@ -51,7 +51,7 @@ const nativeMatch = gradleText.match(/versionName\s+["']([^"']+)["']/);
 
 const version = readArg("--version") || pkg.version || "1.0.0";
 const minNativeVersion = readArg("--min-native") || nativeMatch?.[1] || "1.0";
-const title = readArg("--title") || `Worship Matrix v${version}`;
+const title = readArg("--title") || `OnPraise Online v${version}`;
 const forceUpdate = hasFlag("--force");
 const notesArg = readArg("--notes");
 const changelog = notesArg
@@ -103,17 +103,65 @@ if (process.platform === "win32") {
 }
 
 const checksum = crypto.createHash("sha256").update(fs.readFileSync(zipPath)).digest("hex");
+const releaseDate = new Date().toISOString().slice(0, 10);
+
+async function loadPreviousReleases() {
+  const sources = [];
+  if (fs.existsSync(manifestPath)) {
+    try {
+      sources.push(JSON.parse(fs.readFileSync(manifestPath, "utf8")));
+    } catch {}
+  }
+  try {
+    const res = await fetch(`${baseUrl}/manifest.json?t=${Date.now()}`, { cache: "no-store" });
+    if (res.ok) sources.push(await res.json());
+  } catch {}
+
+  const byVersion = new Map();
+  for (const src of sources) {
+    if (!src || typeof src !== "object") continue;
+    const list = Array.isArray(src.releases) && src.releases.length > 0
+      ? src.releases
+      : (typeof src.version === "string" && Array.isArray(src.changelog)
+          ? [{ version: src.version, title: src.title, releaseDate: src.releaseDate, changelog: src.changelog }]
+          : []);
+    for (const entry of list) {
+      if (
+        entry &&
+        typeof entry.version === "string" &&
+        Array.isArray(entry.changelog) &&
+        entry.changelog.length > 0 &&
+        !byVersion.has(entry.version)
+      ) {
+        byVersion.set(entry.version, {
+          version: entry.version,
+          ...(typeof entry.title === "string" ? { title: entry.title } : {}),
+          ...(typeof entry.releaseDate === "string" ? { releaseDate: entry.releaseDate } : {}),
+          changelog: entry.changelog.filter((item) => typeof item === "string"),
+        });
+      }
+    }
+  }
+  return Array.from(byVersion.values());
+}
+
+const previousReleases = (await loadPreviousReleases()).filter((entry) => entry.version !== version);
+const releases = [
+  { version, title, releaseDate, changelog },
+  ...previousReleases,
+];
 
 const manifest = {
   version,
   minNativeVersion,
   title,
   forceUpdate,
-  releaseDate: new Date().toISOString().slice(0, 10),
+  releaseDate,
   bundleUrl: `${baseUrl}/${zipName}`,
   apkUrl: `${baseUrl}/worship-matrix-v${minNativeVersion}.apk`,
   checksum,
   changelog,
+  releases,
 };
 
 fs.writeFileSync(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`, "utf8");

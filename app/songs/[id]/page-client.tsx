@@ -90,7 +90,7 @@ export default function SoloPracticeRoomPage() {
   const { isOnline, openNoConnectionModal } = useOnlineStatus();
   useWakeLock();
   
-  const { initAudioContext, fetchAndDecodeAudio, playZeroLatencyAudio, playGuideCue, playScheduledGuideCue, getAudioContext, cancelFutureAudio, setAudioPanRight, setGuideCueVolume } = useWebAudioEngine();
+  const { initAudioContext, fetchAndDecodeAudio, playZeroLatencyAudio, playFallbackMetronomeClick, playGuideCue, playScheduledGuideCue, getAudioContext, cancelFutureAudio, setAudioPanRight, setGuideCueVolume } = useWebAudioEngine();
   const getLocalAudioContext = useCallback(() => {
     if (!getAudioContext()) initAudioContext();
     return getAudioContext();
@@ -855,7 +855,10 @@ export default function SoloPracticeRoomPage() {
       if (localClickVolumeRef.current <= 0) return;
       
       const soundKey = `metronome_${metronomeSoundTypeRef.current}_${beatPulse}`;
-      playZeroLatencyAudio(soundKey, localClickVolumeRef.current, time);
+      const scheduled = playZeroLatencyAudio(soundKey, localClickVolumeRef.current, time);
+      if (!scheduled) {
+        playFallbackMetronomeClick(beatPulse === 1 ? 1 : 2, localClickVolumeRef.current, time);
+      }
     },
     // 👆 ---------------------- 👆
 
@@ -1235,21 +1238,34 @@ export default function SoloPracticeRoomPage() {
     const offsetSec = (activeSong.youtube_sync_offset_ms || 0) / 1000;
     const tempo = activeSong.tempo || 120;
     const secPerBeat = 60 / tempo;
-    return sections.flatMap((section, index) => {
-      if (section.section_name.toLowerCase().startsWith("spacer")) return [];
-      const startBeat = beatMap.sectionStartBeats[index] ?? 0;
-      const endBeat = beatMap.sectionStartBeats[index + 1] ?? beatMap.totalBeats;
-      const start = offsetSec + startBeat * secPerBeat;
-      const duration = Math.max(0, endBeat - startBeat) * secPerBeat;
-      return [{
-        label: section.section_name,
-        start,
-        end: start + duration,
-        duration,
-        color: getSectionColor(section.section_name),
-        sectionIndex: index,
-      }];
-    });
+    const preRollSegment = offsetSec > 0
+      ? [{
+          label: "Pre-Roll",
+          start: 0,
+          end: offsetSec,
+          duration: offsetSec,
+          color: "bg-zinc-600",
+          sectionIndex: -1,
+        }]
+      : [];
+    return [
+      ...preRollSegment,
+      ...sections.flatMap((section, index) => {
+        if (section.section_name.toLowerCase().startsWith("spacer")) return [];
+        const startBeat = beatMap.sectionStartBeats[index] ?? 0;
+        const endBeat = beatMap.sectionStartBeats[index + 1] ?? beatMap.totalBeats;
+        const start = offsetSec + startBeat * secPerBeat;
+        const duration = Math.max(0, endBeat - startBeat) * secPerBeat;
+        return [{
+          label: section.section_name,
+          start,
+          end: start + duration,
+          duration,
+          color: getSectionColor(section.section_name),
+          sectionIndex: index,
+        }];
+      }),
+    ];
   }, [activeSong, sections, beatMap]);
 
   const getSectionDurationString = (sectionName: string, sectionIdx?: number) => {
@@ -1935,35 +1951,44 @@ export default function SoloPracticeRoomPage() {
                 <div className="p-8 text-center text-outline font-body-compact italic">No chapters available for this arrangement.</div>
               ) : (
                 songSegments.map((seg, idx) => {
-                  const isActive = currentSectionIndex === seg.sectionIndex;
-                  const isQueued = queuedSectionIndex === seg.sectionIndex; 
+                  const isPreRoll = seg.sectionIndex < 0;
+                  const isInPreRoll = currentSectionIndex === 0 && (isPlayingFlow ? tracksPlayheadBeat < 0 : (explicitScrubBeat ?? 0) < 0);
+                  const isActive = isPreRoll ? isInPreRoll : (currentSectionIndex === seg.sectionIndex && !isInPreRoll);
+                  const isQueued = !isPreRoll && queuedSectionIndex === seg.sectionIndex; 
                   
                   return (
                     <div 
                       key={`chap-${seg.sectionIndex}`}
-                      data-chapter-index={seg.sectionIndex}
-                      className={`group flex items-center justify-between p-3 rounded-xl transition-colors border ${chapterDropIndex === seg.sectionIndex && chapterDragIndex !== seg.sectionIndex ? "border-primary/60 bg-primary/10" : isActive ? 'bg-primary/10 border-primary/30' : isQueued ? 'bg-purple-500/10 border-purple-500/30' : 'bg-surface-container border-transparent hover:bg-surface-container-high'} ${chapterDragIndex === seg.sectionIndex ? "opacity-50" : ""}`}
+                      data-chapter-index={isPreRoll ? undefined : seg.sectionIndex}
+                      className={`group flex items-center justify-between p-3 rounded-xl transition-colors border ${!isPreRoll && chapterDropIndex === seg.sectionIndex && chapterDragIndex !== seg.sectionIndex ? "border-primary/60 bg-primary/10" : isActive ? 'bg-primary/10 border-primary/30' : isQueued ? 'bg-purple-500/10 border-purple-500/30' : 'bg-surface-container border-transparent hover:bg-surface-container-high'} ${!isPreRoll && chapterDragIndex === seg.sectionIndex ? "opacity-50" : ""}`}
                     >
                       <div className="flex min-w-0 flex-1 items-center gap-2">
-                        <button
-                          type="button"
-                          aria-label={`Drag to rearrange ${seg.label}`}
-                          title="Drag to rearrange"
-                          onPointerDown={(event) => handleChapterDragStart(event, seg.sectionIndex)}
-                          onPointerMove={handleChapterDragMove}
-                          onPointerUp={handleChapterDragEnd}
-                          onPointerCancel={handleChapterDragEnd}
-                          onKeyDown={(event) => {
-                            if (event.key !== "ArrowUp" && event.key !== "ArrowDown") return;
-                            event.preventDefault();
-                            const visibleIndex = songSegments.findIndex((chapter) => chapter.sectionIndex === seg.sectionIndex);
-                            const nextChapter = songSegments[visibleIndex + (event.key === "ArrowUp" ? -1 : 1)];
-                            if (nextChapter) reorderChapterSections(seg.sectionIndex, nextChapter.sectionIndex);
-                          }}
-                          className="flex h-8 w-6 shrink-0 touch-none items-center justify-center rounded-md text-on-surface-variant/70 hover:bg-surface-container-high hover:text-on-surface"
-                        >
-                          <span className="material-symbols-outlined text-[18px]">drag_indicator</span>
-                        </button>
+                        {isPreRoll ? (
+                          <div className="flex h-8 w-6 shrink-0 items-center justify-center text-on-surface-variant/40">
+                            <span className="material-symbols-outlined text-[16px]">schedule</span>
+                          </div>
+                        ) : (
+                          <button
+                            type="button"
+                            aria-label={`Drag to rearrange ${seg.label}`}
+                            title="Drag to rearrange"
+                            onPointerDown={(event) => handleChapterDragStart(event, seg.sectionIndex)}
+                            onPointerMove={handleChapterDragMove}
+                            onPointerUp={handleChapterDragEnd}
+                            onPointerCancel={handleChapterDragEnd}
+                            onKeyDown={(event) => {
+                              if (event.key !== "ArrowUp" && event.key !== "ArrowDown") return;
+                              event.preventDefault();
+                              const draggableSegments = songSegments.filter((chapter) => chapter.sectionIndex >= 0);
+                              const visibleIndex = draggableSegments.findIndex((chapter) => chapter.sectionIndex === seg.sectionIndex);
+                              const nextChapter = draggableSegments[visibleIndex + (event.key === "ArrowUp" ? -1 : 1)];
+                              if (nextChapter) reorderChapterSections(seg.sectionIndex, nextChapter.sectionIndex);
+                            }}
+                            className="flex h-8 w-6 shrink-0 touch-none items-center justify-center rounded-md text-on-surface-variant/70 hover:bg-surface-container-high hover:text-on-surface"
+                          >
+                            <span className="material-symbols-outlined text-[18px]">drag_indicator</span>
+                          </button>
+                        )}
                         <div className="flex min-w-0 flex-col">
                         <div className="flex items-center gap-2">
                           <span className={`font-bold text-[14px] truncate ${isActive ? 'text-primary' : isQueued ? 'text-purple-400' : 'text-on-surface'}`}>{seg.label}</span>
@@ -1976,7 +2001,7 @@ export default function SoloPracticeRoomPage() {
                       {!isActive ? (
                         <div className="flex items-center gap-2 shrink-0">
                           {/* Queue Button */}
-                          {!isQueued && (
+                          {!isPreRoll && !isQueued && (
                             <button 
                               onClick={(e) => {
                                   e.stopPropagation();
@@ -1994,6 +2019,24 @@ export default function SoloPracticeRoomPage() {
                           <button 
                             onClick={(e) => {
                                 e.stopPropagation();
+                                if (isPreRoll) {
+                                  const preRollBeat = getYoutubeStartBeat(
+                                    activeSongRef.current?.tempo || 75,
+                                    activeSongRef.current?.youtube_sync_offset_ms || 0
+                                  );
+                                  if (!isPlayingFlow) {
+                                    setExplicitScrubBeat(null);
+                                    currentSectionIndexRef.current = 0;
+                                    setCurrentSectionIndex(0);
+                                    executeStartSequence(audioSourceRef.current === "youtube" && isOnline && isYoutubeSyncEnabled && !!youtubeVideoId);
+                                  } else {
+                                    const beatDurationMs = 60000 / (activeSongRef.current?.tempo || 75);
+                                    const jumpTime = getGlobalTime() + 150 - preRollBeat * beatDurationMs;
+                                    setExplicitScrubBeat(preRollBeat);
+                                    executeJumpNow(0, 0, jumpTime, false, "explicit-jump", preRollBeat);
+                                  }
+                                  return;
+                                }
                                 const playableIndex = resolvePlayableSectionIndex(seg.sectionIndex);
                                 if (playableIndex < 0) return;
                                 if (!isPlayingFlow) {

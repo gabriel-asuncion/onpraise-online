@@ -35,6 +35,9 @@ interface TracksViewProps {
   stemWaveforms?: StemWaveform[];
   onToggleStemMute?: (stemId: string) => void;
   onToggleStemSolo?: (stemId: string) => void;
+  onSwipeTrack?: (direction: -1 | 1) => void;
+  canSwipePrevTrack?: boolean;
+  canSwipeNextTrack?: boolean;
 }
 
 const STEM_LANE_STYLES: ReadonlyArray<{
@@ -156,6 +159,7 @@ export function TracksView(props: TracksViewProps) {
     lineSpacing, chordFormat, activeDisplayKey, handleSectionInteractiveSelection, isMD, midiZoomSteps = 0,
     audioSource = "youtube", storedStems = [], stemMixes = [], stemWaveforms = [],
     onToggleStemMute, onToggleStemSolo, isStemsLoading = false,
+    onSwipeTrack, canSwipePrevTrack = false, canSwipeNextTrack = false,
   } = props;
 
   const containerRef = useRef<HTMLDivElement>(null);
@@ -166,7 +170,71 @@ export function TracksView(props: TracksViewProps) {
   const lastMidiZoomRef = useRef(0);
   const [visualActiveIndex, setVisualActiveIndex] = useState(0);
   const [lyricsHidden, setLyricsHidden] = useState(false);
+  const [lyricsSwipeOffsetPx, setLyricsSwipeOffsetPx] = useState(0);
+  const [isSwipingLyrics, setIsSwipingLyrics] = useState(false);
+  const lyricsSwipeRef = useRef<{
+    pointerId: number;
+    startX: number;
+    startY: number;
+    lastX: number;
+    startTime: number;
+    axis: "undecided" | "horizontal" | "vertical";
+  } | null>(null);
   const loadProgress = useStemLoadProgress(activeSong?.id);
+
+  const handleLyricsPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!onSwipeTrack || (!canSwipePrevTrack && !canSwipeNextTrack)) return;
+    if (e.pointerType === "mouse" && e.button !== 0) return;
+    lyricsSwipeRef.current = {
+      pointerId: e.pointerId,
+      startX: e.clientX,
+      startY: e.clientY,
+      lastX: e.clientX,
+      startTime: performance.now(),
+      axis: "undecided",
+    };
+  };
+
+  const handleLyricsPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    const g = lyricsSwipeRef.current;
+    if (!g || g.pointerId !== e.pointerId) return;
+    const dx = e.clientX - g.startX;
+    const dy = e.clientY - g.startY;
+    g.lastX = e.clientX;
+
+    if (g.axis === "undecided") {
+      if (Math.hypot(dx, dy) < 10) return;
+      if (Math.abs(dy) > Math.abs(dx) * 1.15) {
+        g.axis = "vertical";
+        return;
+      }
+      g.axis = "horizontal";
+      setIsSwipingLyrics(true);
+    }
+
+    if (g.axis !== "horizontal") return;
+    const blockedEdge = (dx > 0 && !canSwipePrevTrack) || (dx < 0 && !canSwipeNextTrack);
+    setLyricsSwipeOffsetPx(blockedEdge ? dx * 0.28 : Math.max(-140, Math.min(140, dx)));
+  };
+
+  const finishLyricsSwipe = (e: React.PointerEvent<HTMLDivElement>) => {
+    const g = lyricsSwipeRef.current;
+    if (!g || g.pointerId !== e.pointerId) return;
+    lyricsSwipeRef.current = null;
+    setIsSwipingLyrics(false);
+    setLyricsSwipeOffsetPx(0);
+
+    if (g.axis !== "horizontal" || !onSwipeTrack) return;
+    const dx = g.lastX - g.startX;
+    const elapsedMs = Math.max(16, performance.now() - g.startTime);
+    const velocityPxPerMs = dx / elapsedMs;
+
+    if ((dx < -55 || velocityPxPerMs < -0.35) && canSwipeNextTrack) {
+      onSwipeTrack(1);
+    } else if ((dx > 55 || velocityPxPerMs > 0.35) && canSwipePrevTrack) {
+      onSwipeTrack(-1);
+    }
+  };
 
   // 1. Responsive Zoom & Offset Calculation
   const offsetMs = activeSong?.youtube_sync_offset_ms || 0;
@@ -417,8 +485,20 @@ export function TracksView(props: TracksViewProps) {
           <span className="material-symbols-outlined text-[22px]">keyboard_arrow_down</span>
         </button>
       ) : (
-      <div className="flex-1 flex flex-col justify-center px-4 md:px-8 relative z-10 overflow-hidden min-h-[96px] max-h-[40dvh] md:max-h-none">
-        <div className="w-full max-w-4xl mx-auto h-[240px] md:h-[320px] relative flex items-center justify-center pointer-events-none transform scale-90 md:scale-100">
+      <div
+        onPointerDown={handleLyricsPointerDown}
+        onPointerMove={handleLyricsPointerMove}
+        onPointerUp={finishLyricsSwipe}
+        onPointerCancel={finishLyricsSwipe}
+        className="flex-1 flex flex-col justify-center px-4 md:px-8 relative z-10 overflow-hidden min-h-[96px] max-h-[40dvh] md:max-h-none touch-pan-y select-none"
+      >
+        <div
+          className="w-full max-w-4xl mx-auto h-[240px] md:h-[320px] relative flex items-center justify-center pointer-events-none transform scale-90 md:scale-100"
+          style={{
+            transform: `translate3d(${lyricsSwipeOffsetPx}px, 0, 0)`,
+            transition: isSwipingLyrics ? "none" : "transform 240ms cubic-bezier(0.22, 1, 0.36, 1)",
+          }}
+        >
 
           {flatLines.map((item, idx) => {
             const offset = idx - visualActiveIndex;

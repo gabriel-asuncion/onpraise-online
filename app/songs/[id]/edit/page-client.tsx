@@ -1153,6 +1153,7 @@ function SongEditContent() {
   const stemChannelsRef = useRef<EditorStemChannelRow[]>([]);
   stemChannelsRef.current = stemChannels;
   const [hasLocalStems, setHasLocalStems] = useState(false);
+  hasLocalStemsRef.current = hasLocalStems;
   const [stemsMasterVolume] = useState(1);
   const [isStemMasterMuted] = useState(false);
   const [folderState, setFolderState] = useState<"unlinked" | "reconnect" | "ready">("unlinked");
@@ -2659,35 +2660,47 @@ function formatTimeWithMs(seconds: number) {
   // ✅ Bulletproof Play/Pause toggle supporting both Local Stems and YouTube Backing
   const handleTogglePlayback = () => {
     initAudioContext();
-    if (audioSourceRef.current === "local" && hasLocalStems) {
-      try {
-        const engine = getMultitrackEngine();
-        if (ytPlaying || engine.isPlaying) {
-          ytAudioAnchorRef.current = null;
-          nextClickIndexRef.current = null;
-          cancelFutureAudio();
-          engine.pause();
-          setYtPlaying(false);
-        } else {
-          const startPos = engine.currentTimeSeconds >= Math.max(0, engine.durationSeconds - 0.1) ? 0 : ytCurrentTime;
-          engine.play(startPos);
-          setYtDuration(engine.durationSeconds);
-          const ctx = getAudioContext();
-          if (ctx) {
-            ytAudioAnchorRef.current = {
-              audioTime: ctx.currentTime,
-              youtubeTime: startPos,
-              lastObservedYtTime: startPos,
-            };
+    if (audioSourceRef.current === "local") {
+      // Never allow YouTube to play alongside or out-of-sync with local stems
+      try { ytPlayerRef.current?.pauseVideo?.(); } catch {}
+      if (!hasLocalStems) return;
+      const startStemPlayback = async () => {
+        try {
+          const engine = getMultitrackEngine();
+          if (ytPlaying || engine.isPlaying) {
+            ytAudioAnchorRef.current = null;
+            nextClickIndexRef.current = null;
+            cancelFutureAudio();
+            engine.pause();
+            setYtPlaying(false);
+          } else {
+            const ctx = getAudioContext();
+            if (ctx && ctx.state !== "running") {
+              await ctx.resume();
+            }
+            const startPos = engine.currentTimeSeconds >= Math.max(0, engine.durationSeconds - 0.1) ? 0 : ytCurrentTime;
+            engine.play(startPos);
+            setYtDuration(engine.durationSeconds);
+            if (ctx) {
+              ytAudioAnchorRef.current = {
+                audioTime: ctx.currentTime,
+                youtubeTime: startPos,
+                lastObservedYtTime: startPos,
+              };
+            }
+            nextClickIndexRef.current = null;
+            setYtPlaying(true);
           }
-          setYtPlaying(true);
+        } catch (err) {
+          console.error("Stem playback error:", err);
         }
-      } catch (err) {
-        console.error("Stem playback error:", err);
-      }
+      };
+      void startStemPlayback();
       return;
     }
 
+    // Ensure local stems are paused when YouTube is the active source
+    try { getMultitrackEngine().pause(); } catch {}
     if (!ytPlayerRef.current || !isYtPlayerReadyRef.current) return;
     
     const playerState = typeof ytPlayerRef.current.getPlayerState === "function" 
@@ -2936,7 +2949,9 @@ function formatTimeWithMs(seconds: number) {
   const handlePlayFromSyncPoint = (overrideOffsetMs?: number) => {
     initAudioContext();
     const targetOffsetMs = typeof overrideOffsetMs === "number" ? overrideOffsetMs : formYoutubeSyncOffset;
-    if (audioSourceRef.current === "local" && hasLocalStems) {
+    if (audioSourceRef.current === "local") {
+      try { ytPlayerRef.current?.pauseVideo?.(); } catch {}
+      if (!hasLocalStems) return;
       try {
         const engine = getMultitrackEngine();
         const startPos = getYoutubeTimeForTimeline(0, 0, parseInt(formTempo, 10) || 75, targetOffsetMs);
@@ -2952,6 +2967,7 @@ function formatTimeWithMs(seconds: number) {
       }
       return;
     }
+    try { getMultitrackEngine().pause(); } catch {}
     if (ytPlayerRef.current && isYtPlayerReadyRef.current && typeof ytPlayerRef.current.seekTo === "function") {
       ytPlayerRef.current.seekTo(
         getYoutubeTimeForTimeline(0, 0, parseInt(formTempo, 10) || 75, targetOffsetMs),
@@ -4132,14 +4148,14 @@ function formatTimeWithMs(seconds: number) {
                 anchor = {
                   audioTime: audioCtx.currentTime,
                   youtubeTime: rawYtTime,
-                  lastObservedYtTime: rawYtTime === 0 ? -1 : rawYtTime,
+                  lastObservedYtTime: -1,
                 };
                 ytAudioAnchorRef.current = anchor;
                 nextClickIndexRef.current = null;
-              } else if (rawYtTime === 0 && anchor.lastObservedYtTime <= 0) {
-                // ⏱️ SURGICAL FIX: Prevent metronome from advancing while the YouTube decoder is locked at 0.000s startup latency
+              } else if (anchor.lastObservedYtTime < 0 && Math.abs(rawYtTime - anchor.youtubeTime) < 0.0005) {
+                // Prevent metronome from racing ahead while YouTube buffers at any start/seek position
                 anchor.audioTime = audioCtx.currentTime;
-                anchor.youtubeTime = 0;
+                anchor.youtubeTime = rawYtTime;
               } else if (Math.abs(rawYtTime - anchor.lastObservedYtTime) > 0.0005) {
                 anchor.lastObservedYtTime = rawYtTime;
                 const predictedYtTime = anchor.youtubeTime + (audioCtx.currentTime - anchor.audioTime);
@@ -4195,7 +4211,7 @@ function formatTimeWithMs(seconds: number) {
               const currentAudioTime = audioCtx.currentTime;
               if (nextClickIndexRef.current === null) {
                 const startFloat = (currentTime - offsetSecs) / beatStepSecs;
-                nextClickIndexRef.current = Math.max(0, Math.ceil(startFloat - 0.0001));
+                nextClickIndexRef.current = Math.ceil(startFloat - 0.0001);
               }
 
               // Schedule placed timeline Callouts & beat-synced Count-in sequences on the Guide bus
@@ -6073,10 +6089,7 @@ function formatTimeWithMs(seconds: number) {
             onClearMidiPixelsPerBeat={() => setMidiPixelsPerBeat(null)}
             onOpenMidiMappings={() => setIsMidiMappingModalOpen(true)}
             onSeekToZero={() => {
-              setYtCurrentTime(0);
-              if (ytPlayerRef.current && typeof ytPlayerRef.current.seekTo === "function") {
-                ytPlayerRef.current.seekTo(0, true);
-              }
+              seekActiveAudio(0);
             }}
             onToggleMetronome={() => setIsMetronomeMuted(!isMetronomeMuted)}
             onNavigateToContentSection={navigateToContentSection}

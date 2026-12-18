@@ -500,7 +500,7 @@ export function useHardwareClock(config: HardwareClockConfig) {
         c.lastVisualMeasureLengthRef.current = activeMeasureLength;
         c.setCurrentMeasureLength(activeMeasureLength);
       }
-      if (elapsedMs >= -5 && currentVisualBeatPulse !== c.lastVisualBeatRef.current) {
+      if (currentVisualBeatPulse !== c.lastVisualBeatRef.current) {
         c.lastVisualBeatRef.current = currentVisualBeatPulse;
         c.updateMetronomeUI(currentVisualBeatPulse, true, activeMeasureLength, absoluteVisualBeatFloat);
       }

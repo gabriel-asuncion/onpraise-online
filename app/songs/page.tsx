@@ -20,10 +20,12 @@ import {
   extractYouTubeVideoId,
   suggestSongFromYouTubeTitle,
 } from "../../lib/youtube-import";
+import { findKeyProgressionInSong, type ProgressionMatch } from "../../lib/chord-progression";
 
 const KEYWORD_SUGGESTIONS_CATALOG = [
   { token: ":artist:", hint: "Filter by author or band name" },
   { token: ":key:", hint: "Filter by core song key signature (e.g., G, C#m)" },
+  { token: ":key-progression:", hint: "Find Nashville chord progression (e.g., 4 5 3 6)" },
   { token: ":bpm:", hint: "Filter by exact tempo (e.g., 74)" },
   { token: ":bpm-range:", hint: "Filter by tempo range (e.g., 70-90)" },
   { token: ":theme:", hint: "Filter by set categories or preset themes" },
@@ -32,6 +34,14 @@ const KEYWORD_SUGGESTIONS_CATALOG = [
   { token: ":user:", hint: "Filter by a team member who played this song" },
   { token: ":role:", hint: "Filter by the role they played (e.g. Musician)" }
 ];
+
+const PICKER_KEYWORD_META: Record<"user" | "role" | "theme" | "key" | "artist", { title: string; subtitle: string; icon: string }> = {
+  user: { title: "Select Team Member", subtitle: "Members in your current team", icon: "person" },
+  role: { title: "Select Role", subtitle: "Roles played in setlist rosters", icon: "badge" },
+  theme: { title: "Select Theme", subtitle: "Song categories & worship themes", icon: "category" },
+  key: { title: "Select Key", subtitle: "Keys available in your song library", icon: "music_note" },
+  artist: { title: "Select Artist", subtitle: "Artists & bands in your song library", icon: "mic" },
+};
 
 
 const QUICK_FILTERS = [
@@ -135,12 +145,14 @@ export default function SongsListPage() {
   
   // Interceptor Engine States
   const [activeFilters, setActiveFilters] = useState<Record<string, string>>({
-    artist: "", key: "", lyrics: "", theme: "", bpm: "", bpmRange: "", user: "", role: "" // ✅ Added user and role
+    artist: "", key: "", keyProgression: "", lyrics: "", theme: "", bpm: "", bpmRange: "", user: "", role: ""
   });
   
-  // ✅ SURGICAL ADDITION: Autofill Dictionaries
+  // ✅ SURGICAL ADDITION: Autofill Dictionaries & Picker Modal
   const [availableUsers, setAvailableUsers] = useState<string[]>([]);
   const [availableRoles, setAvailableRoles] = useState<string[]>([]);
+  const [keywordPickerKey, setKeywordPickerKey] = useState<"user" | "role" | "theme" | "key" | "artist" | null>(null);
+  const [keywordPickerSearch, setKeywordPickerSearch] = useState("");
 
   const [editingFilter, setEditingFilter] = useState<string | null>(null);
 
@@ -260,8 +272,8 @@ export default function SongsListPage() {
       const { data: sls } = await supabase.from("setlists").select("id, event_id");
       const { data: slSongs } = await supabase.from("setlist_songs").select("song_id, setlist_id");
       
-      // ✅ SURGICAL ADDITION: Fetch Roster and Profiles for the new User/Role commands
-      const { data: profiles } = await supabase.from("profiles").select("id, full_name");
+      // ✅ SURGICAL ADDITION: Fetch Roster and Team Profiles for User/Role commands
+      const { data: profiles } = await supabase.from("profiles").select("id, full_name, team_id, secondary_team_ids");
       const { data: rosters } = await supabase.from("event_rosters").select("event_id, user_id, role");
       
       const profileMap = Object.fromEntries((profiles || []).map(p => [p.id, p.full_name]));
@@ -270,6 +282,19 @@ export default function SongsListPage() {
       const uniqueUsers = new Set<string>();
       const uniqueRoles = new Set<string>();
 
+      if (profiles) {
+        profiles.forEach((p: any) => {
+          const belongsToTeam =
+            !userTeamId ||
+            userTeamId === "00000000-0000-0000-0000-000000000000" ||
+            p.team_id === userTeamId ||
+            (Array.isArray(p.secondary_team_ids) && p.secondary_team_ids.includes(userTeamId));
+          if (belongsToTeam && p.full_name) {
+            uniqueUsers.add(p.full_name);
+          }
+        });
+      }
+
       if (rosters) {
         rosters.forEach(r => {
           if (!eventRosterMap[r.event_id]) eventRosterMap[r.event_id] = [];
@@ -277,13 +302,13 @@ export default function SongsListPage() {
           const rName = r.role || "Unknown";
           
           eventRosterMap[r.event_id].push({ userName: uName, role: rName });
-          uniqueUsers.add(uName);
-          uniqueRoles.add(rName);
+          if (uName !== "Unknown") uniqueUsers.add(uName);
+          if (rName !== "Unknown") uniqueRoles.add(rName);
         });
       }
       
-      setAvailableUsers(Array.from(uniqueUsers));
-      setAvailableRoles(Array.from(uniqueRoles));
+      setAvailableUsers(Array.from(uniqueUsers).sort((a, b) => a.localeCompare(b)));
+      setAvailableRoles(Array.from(uniqueRoles).sort((a, b) => a.localeCompare(b)));
 
       const usageMap: Record<string, { activeEventTitle?: string; lastEventTitle?: string; lastEventDate?: string; pastEventCount: number; participants: {userName: string, role: string}[] }> = {};
       
@@ -511,20 +536,34 @@ export default function SongsListPage() {
     router.push(toAppPath(`/songs/new/edit?${params.toString()}`));
   };
 
+  const isPickerKeyword = (key: string): key is "user" | "role" | "theme" | "key" | "artist" =>
+    ["user", "role", "theme", "key", "artist"].includes(key);
+
+  const normalizeCommandKey = (rawKey: string) => {
+    if (rawKey === "bpm-range") return "bpmRange";
+    if (rawKey === "key-progression") return "keyProgression";
+    return rawKey;
+  };
+
   const handleSearchInputChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const val = e.target.value;
-    const match = val.match(/:(artist|key|lyrics|theme|bpm|bpm-range):/i);
+    const match = val.match(/:(artist|key-progression|key|lyrics|theme|bpm-range|bpm|user|role):/i);
     
     if (match) {
       const rawKey = match[1].toLowerCase();
-      const filterKey = rawKey === "bpm-range" ? "bpmRange" : rawKey;
+      const filterKey = normalizeCommandKey(rawKey);
       const beforeToken = val.substring(0, match.index!).trim();
       const afterToken = val.substring(match.index! + match[0].length).trim();
 
       setActiveFilters(prev => ({ ...prev, [filterKey]: afterToken }));
-      setEditingFilter(filterKey);
       setSongSearchQuery(beforeToken);
-      setTimeout(() => document.getElementById(`edit-${filterKey}`)?.focus(), 50);
+      if (isPickerKeyword(filterKey) && !afterToken) {
+        setKeywordPickerSearch("");
+        setKeywordPickerKey(filterKey);
+      } else {
+        setEditingFilter(filterKey);
+        setTimeout(() => document.getElementById(`edit-${filterKey}`)?.focus(), 50);
+      }
       return;
     }
     setSongSearchQuery(val);
@@ -539,13 +578,47 @@ export default function SongsListPage() {
 
   const handleSelectKeywordSuggestion = (token: string) => {
     const rawKey = token.replace(/:/g, "").toLowerCase();
-    const filterKey = rawKey === "bpm-range" ? "bpmRange" : rawKey;
+    const filterKey = normalizeCommandKey(rawKey);
     const tokensList = [...typingWordsArray];
     tokensList.pop();
     setSongSearchQuery(tokensList.join(" ").trim());
-    
-    setEditingFilter(filterKey);
-    setTimeout(() => document.getElementById(`edit-${filterKey}`)?.focus(), 50);
+
+    if (isPickerKeyword(filterKey)) {
+      setKeywordPickerSearch("");
+      setKeywordPickerKey(filterKey);
+    } else {
+      setEditingFilter(filterKey);
+      setTimeout(() => document.getElementById(`edit-${filterKey}`)?.focus(), 50);
+    }
+  };
+
+  const keywordPickerOptions: Record<"user" | "role" | "theme" | "key" | "artist", string[]> = {
+    user: availableUsers,
+    role: availableRoles,
+    theme: Array.from(
+      new Set(
+        allDatabaseSongs.flatMap((song) =>
+          (song.themes || "")
+            .split(",")
+            .map((t) => t.trim())
+            .filter(Boolean),
+        ),
+      ),
+    ).sort((a, b) => a.localeCompare(b)),
+    key: Array.from(
+      new Set(
+        allDatabaseSongs
+          .map((song) => resolveSongDisplayKey(song))
+          .filter(Boolean),
+      ),
+    ).sort((a, b) => a.localeCompare(b)),
+    artist: Array.from(
+      new Set(
+        allDatabaseSongs
+          .map((song) => song.artist?.trim() || "")
+          .filter(Boolean),
+      ),
+    ).sort((a, b) => a.localeCompare(b)),
   };
 
   const renderInteractiveChip = (tokenPrefix: string, filterKey: string, datalistId?: string) => {
@@ -556,25 +629,105 @@ export default function SongsListPage() {
     return (
       <div 
         key={filterKey} 
-        onClick={() => { setEditingFilter(filterKey); setTimeout(() => document.getElementById(`edit-${filterKey}`)?.focus(), 50); }} 
+        onClick={() => {
+          if (isPickerKeyword(filterKey)) {
+            setKeywordPickerSearch("");
+            setKeywordPickerKey(filterKey);
+          } else {
+            setEditingFilter(filterKey);
+            setTimeout(() => document.getElementById(`edit-${filterKey}`)?.focus(), 50);
+          }
+        }} 
         className={`inline-flex items-center gap-1 bg-surface-container-high border text-on-surface text-[10px] font-black px-2 py-0.5 rounded-full shadow-sm cursor-pointer transition-all ${isEditing ? 'ring-2 ring-primary/50 border-primary scale-105' : 'border-outline-variant/30 hover:border-primary/50'}`}
       >
         <span className="opacity-50 font-mono text-[9px]">{tokenPrefix}</span>
-        {isEditing ? (
-          <input
-            id={`edit-${filterKey}`}
-            list={datalistId} // ✅ Added datalist binding
-            value={activeFilters[filterKey]}
-            onChange={(e) => setActiveFilters(prev => ({ ...prev, [filterKey]: e.target.value }))}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter') { e.preventDefault(); setEditingFilter(null); setTimeout(() => searchInputRef.current?.focus(), 50); } 
-              else if (e.key === 'Backspace' && activeFilters[filterKey] === "") { setEditingFilter(null); setActiveFilters(prev => ({ ...prev, [filterKey]: "" })); setTimeout(() => searchInputRef.current?.focus(), 50); }
-            }}
-            onBlur={() => setEditingFilter(null)}
-            className="bg-transparent outline-none min-w-[15px] max-w-[120px] text-on-surface"
-            style={{ width: `${Math.max(1, activeFilters[filterKey].length)}ch` }}
-          />
-        ) : (
+        {isEditing && filterKey === "bpmRange" ? (() => {
+          const [minVal = "", maxVal = ""] = activeFilters.bpmRange.split("-");
+          const updateRange = (nextMin: string, nextMax: string) => {
+            const cleanMin = nextMin.replace(/\D/g, "");
+            const cleanMax = nextMax.replace(/\D/g, "");
+            const combined = cleanMin || cleanMax ? `${cleanMin}-${cleanMax}` : "";
+            setActiveFilters(prev => ({ ...prev, bpmRange: combined }));
+          };
+          return (
+            <div
+              className="inline-flex items-center gap-1"
+              onClick={(e) => e.stopPropagation()}
+              onBlur={(e) => {
+                if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+                  setEditingFilter(null);
+                }
+              }}
+            >
+              <input
+                id="edit-bpmRange"
+                type="text"
+                inputMode="numeric"
+                pattern="[0-9]*"
+                enterKeyHint="next"
+                placeholder="min"
+                value={minVal}
+                onChange={(e) => updateRange(e.target.value, maxVal)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" || e.key === "-") {
+                    e.preventDefault();
+                    document.getElementById("edit-bpmRange-max")?.focus();
+                  } else if (e.key === "Backspace" && minVal === "" && maxVal === "") {
+                    setEditingFilter(null);
+                    setActiveFilters(prev => ({ ...prev, bpmRange: "" }));
+                    setTimeout(() => searchInputRef.current?.focus(), 50);
+                  }
+                }}
+                className="bg-transparent outline-none min-w-[26px] max-w-[44px] text-on-surface placeholder:text-outline/60 text-center"
+                style={{ width: `${Math.max(3, minVal.length)}ch` }}
+              />
+              <span className="opacity-50">-</span>
+              <input
+                id="edit-bpmRange-max"
+                type="text"
+                inputMode="numeric"
+                pattern="[0-9]*"
+                enterKeyHint="done"
+                placeholder="max"
+                value={maxVal}
+                onChange={(e) => updateRange(minVal, e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") {
+                    e.preventDefault();
+                    setEditingFilter(null);
+                    setTimeout(() => searchInputRef.current?.focus(), 50);
+                  } else if (e.key === "Backspace" && maxVal === "") {
+                    e.preventDefault();
+                    document.getElementById("edit-bpmRange")?.focus();
+                  }
+                }}
+                className="bg-transparent outline-none min-w-[26px] max-w-[44px] text-on-surface placeholder:text-outline/60 text-center"
+                style={{ width: `${Math.max(3, maxVal.length)}ch` }}
+              />
+            </div>
+          );
+        })() : isEditing ? (() => {
+          const isNumericChip = filterKey === "bpm" || filterKey === "keyProgression";
+          return (
+            <input
+              id={`edit-${filterKey}`}
+              type="text"
+              inputMode={isNumericChip ? "numeric" : "text"}
+              pattern={isNumericChip ? "[0-9 ]*" : undefined}
+              enterKeyHint="done"
+              list={datalistId} // ✅ Added datalist binding
+              value={activeFilters[filterKey]}
+              onChange={(e) => setActiveFilters(prev => ({ ...prev, [filterKey]: e.target.value }))}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') { e.preventDefault(); setEditingFilter(null); setTimeout(() => searchInputRef.current?.focus(), 50); } 
+                else if (e.key === 'Backspace' && activeFilters[filterKey] === "") { setEditingFilter(null); setActiveFilters(prev => ({ ...prev, [filterKey]: "" })); setTimeout(() => searchInputRef.current?.focus(), 50); }
+              }}
+              onBlur={() => setEditingFilter(null)}
+              className="bg-transparent outline-none min-w-[15px] max-w-[120px] text-on-surface"
+              style={{ width: `${Math.max(1, activeFilters[filterKey].length)}ch` }}
+            />
+          );
+        })() : (
           <span className="max-w-[70px] truncate">{activeFilters[filterKey]}</span>
         )}
         <button type="button" onClick={(e) => { e.stopPropagation(); setActiveFilters(prev => ({ ...prev, [filterKey]: "" })); setEditingFilter(null); setTimeout(() => searchInputRef.current?.focus(), 50); }} className="text-[10px] ml-0.5 font-bold text-outline hover:text-error">✕</button>
@@ -582,14 +735,23 @@ export default function SongsListPage() {
     );
   };
 
+  // Progression Match Map (populated when :key-progression: is active)
+  const progressionMatchesBySongId: Record<string, ProgressionMatch> = {};
+
   // Filter Engine
   const filteredSongs = allDatabaseSongs.filter(song => {
     const q = songSearchQuery.replace(/:[a-z-]*$/i, "").trim().toLowerCase();
-    const songKey = song.key_signature || song.original_key;
+    const songKey = resolveSongDisplayKey(song);
     if (q && !(song.title?.toLowerCase().includes(q) || song.artist?.toLowerCase().includes(q) || songKey?.toLowerCase().includes(q))) return false;
     
     if (activeFilters.artist && !song.artist?.toLowerCase().includes(activeFilters.artist.toLowerCase())) return false;
     if (activeFilters.key && !songKey?.toLowerCase().includes(activeFilters.key.toLowerCase())) return false;
+    if (activeFilters.keyProgression) {
+      if (!songKey) return false;
+      const match = findKeyProgressionInSong(song.chordpro_content, songKey, activeFilters.keyProgression);
+      if (!match) return false;
+      progressionMatchesBySongId[song.id] = match;
+    }
     if (activeFilters.theme && !song.themes?.toLowerCase().includes(activeFilters.theme.toLowerCase())) return false;
     if (activeFilters.lyrics && !song.chordpro_content?.toLowerCase().includes(activeFilters.lyrics.toLowerCase())) return false;
     if (activeFilters.bpm && String(song.tempo) !== activeFilters.bpm) return false;
@@ -675,6 +837,7 @@ export default function SongsListPage() {
           {/* Dynamic Typable Command Chips */}
           {renderInteractiveChip(":artist:", "artist")}
           {renderInteractiveChip(":key:", "key")}
+          {renderInteractiveChip(":key-progression:", "keyProgression")}
           {renderInteractiveChip(":lyrics:", "lyrics")}
           {renderInteractiveChip(":theme:", "theme")}
           {renderInteractiveChip(":bpm:", "bpm")}
@@ -718,10 +881,98 @@ export default function SongsListPage() {
         )}
       </div>
 
+      {/* Keyword Options Picker Modal (:user:, :role:, :theme:, :key:, :artist:) */}
+      {keywordPickerKey && (
+        <div
+          className="fixed inset-0 z-[250000] flex items-end sm:items-center justify-center bg-black/75 backdrop-blur-sm p-0 sm:p-4 animate-in fade-in duration-150"
+          onClick={() => setKeywordPickerKey(null)}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="keyword-picker-title"
+            onClick={(e) => e.stopPropagation()}
+            className="w-full sm:max-w-md max-h-[75vh] flex flex-col rounded-t-3xl sm:rounded-2xl border border-outline-variant bg-surface-container shadow-2xl overflow-hidden animate-in slide-in-from-bottom-4 sm:zoom-in-95 duration-200"
+          >
+            <div className="flex items-center justify-between gap-3 border-b border-outline-variant/30 px-5 py-4 shrink-0">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <span className="material-symbols-outlined text-[20px] text-primary">
+                  {PICKER_KEYWORD_META[keywordPickerKey].icon}
+                </span>
+                <div className="min-w-0">
+                  <h3 id="keyword-picker-title" className="text-sm font-black tracking-tight text-on-surface truncate">
+                    {PICKER_KEYWORD_META[keywordPickerKey].title}
+                  </h3>
+                  <p className="text-[11px] font-semibold text-on-surface-variant truncate">
+                    {PICKER_KEYWORD_META[keywordPickerKey].subtitle}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setKeywordPickerKey(null)}
+                aria-label="Close options"
+                className="w-8 h-8 rounded-full bg-surface-container-high text-on-surface-variant text-xs font-bold border border-outline-variant flex items-center justify-center hover:text-on-surface hover:bg-surface-bright transition-colors cursor-pointer shrink-0"
+              >
+                ✕
+              </button>
+            </div>
+
+            <div className="px-4 pt-3 pb-2 shrink-0">
+              <input
+                type="search"
+                autoFocus
+                value={keywordPickerSearch}
+                onChange={(e) => setKeywordPickerSearch(e.target.value)}
+                placeholder={`Filter ${keywordPickerKey} options...`}
+                className="w-full rounded-xl border border-outline-variant/40 bg-surface px-3.5 py-2 text-xs font-semibold text-on-surface placeholder:text-outline focus:border-primary focus:outline-none"
+              />
+            </div>
+
+            <div className="flex-1 overflow-y-auto custom-scrollbar px-3 pb-4 space-y-1">
+              {(() => {
+                const options = keywordPickerOptions[keywordPickerKey].filter((opt) =>
+                  opt.toLowerCase().includes(keywordPickerSearch.trim().toLowerCase()),
+                );
+                if (options.length === 0) {
+                  return (
+                    <p className="py-8 text-center text-xs font-semibold text-on-surface-variant">
+                      No matching {keywordPickerKey} options found.
+                    </p>
+                  );
+                }
+                return options.map((opt) => {
+                  const isSelected = activeFilters[keywordPickerKey]?.toLowerCase() === opt.toLowerCase();
+                  return (
+                    <button
+                      key={opt}
+                      type="button"
+                      onClick={() => {
+                        setActiveFilters((prev) => ({ ...prev, [keywordPickerKey]: opt }));
+                        setKeywordPickerKey(null);
+                        setTimeout(() => searchInputRef.current?.focus(), 50);
+                      }}
+                      className={`w-full flex items-center justify-between gap-2 rounded-xl px-3.5 py-2.5 text-left text-xs font-bold transition-colors cursor-pointer border ${
+                        isSelected
+                          ? "bg-primary/15 border-primary/40 text-primary"
+                          : "bg-surface-container-low border-transparent text-on-surface hover:bg-surface-container-high"
+                      }`}
+                    >
+                      <span className="truncate">{opt}</span>
+                      {isSelected && <span className="material-symbols-outlined text-[16px]">check</span>}
+                    </button>
+                  );
+                });
+              })()}
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Quick Filter Scrollable Bar */}
       <div className="flex items-center gap-2 overflow-x-auto pb-1 no-scrollbar mt-1">
         <button 
-          onClick={() => { setActiveFilterId("all"); setSongSearchQuery(""); setActiveFilters({ artist: "", key: "", lyrics: "", theme: "", bpm: "", bpmRange: "" }); }}
+          onClick={() => { setActiveFilterId("all"); setSongSearchQuery(""); setActiveFilters({ artist: "", key: "", keyProgression: "", lyrics: "", theme: "", bpm: "", bpmRange: "", user: "", role: "" }); }}
           className={`whitespace-nowrap px-3 py-1 rounded-full text-[10px] font-bold shadow-sm transition-all border cursor-pointer ${
             activeFilterId === "all" 
               ? 'bg-primary-container text-on-primary border-primary/30' 
@@ -737,12 +988,11 @@ export default function SongsListPage() {
             key={`hist-${idx}`}
             onClick={() => {
               let query = histStr;
-              const newFilters = { artist: "", key: "", lyrics: "", theme: "", bpm: "", bpmRange: "", user: "", role: "" };
-              // ✅ SURGICAL FIX: Added user and role to the regex capture group
-              const regex = /:(artist|key|lyrics|theme|bpm|bpm-range|user|role):\s*([^\s:]+(?:\s+[^\s:]+)*)/gi;
+              const newFilters = { artist: "", key: "", keyProgression: "", lyrics: "", theme: "", bpm: "", bpmRange: "", user: "", role: "" };
+              const regex = /:(artist|key-progression|key|lyrics|theme|bpm-range|bpm|user|role):\s*([^\s:]+(?:\s+[^\s:]+)*)/gi;
               let match;
               while ((match = regex.exec(histStr)) !== null) {
-                const filterKey = match[1].toLowerCase() === "bpm-range" ? "bpmRange" : match[1].toLowerCase();
+                const filterKey = normalizeCommandKey(match[1].toLowerCase());
                 newFilters[filterKey as keyof typeof newFilters] = match[2].trim();
                 query = query.replace(match[0], "");
               }
@@ -887,6 +1137,16 @@ export default function SongsListPage() {
                       <path d="M21.582,6.186c-0.23-0.86-0.908-1.538-1.768-1.768C18.254,4,12,4,12,4S5.746,4,4.186,4.418 c-0.86,0.23-1.538,0.908-1.768,1.768C2,7.746,2,12,2,12s0,4.254,0.418,5.814c0.23,0.86,0.908,1.538,1.768,1.768 C5.746,20,12,20,12,20s6.254,0,7.814-0.418c0.861-0.23,1.538-0.908,1.768-1.768C22,16.254,22,12,22,12S22,7.746,21.582,6.186z M9.996,15.505V8.495L15.993,12L9.996,15.505z" />
                     </svg>
                     <span className="leading-none pt-px">YouTube</span>
+                  </span>
+                )}
+
+                {progressionMatchesBySongId[song.id] && (
+                  <span
+                    title={`Matched progression in ${progressionMatchesBySongId[song.id].label}`}
+                    className="h-5 inline-flex items-center justify-center gap-1 px-2 rounded-full bg-primary/15 text-primary text-[8px] font-black uppercase tracking-widest border border-primary/40 shadow-sm"
+                  >
+                    <span className="material-symbols-outlined leading-none" style={{ fontSize: "11px" }}>queue_music</span>
+                    <span className="leading-none pt-px">{progressionMatchesBySongId[song.id].label}</span>
                   </span>
                 )}
 

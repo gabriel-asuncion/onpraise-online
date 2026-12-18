@@ -2307,7 +2307,7 @@ export default function SetlistPerformanceRoomPage() {
       sourceGlobalTime: songStartedGlobalTime,
     };
 
-    lastAudioBeatRef.current = Math.max(0, Math.ceil((targetAbsoluteBeat - 0.0001) / beatUnit)) * beatUnit;
+    lastAudioBeatRef.current = Math.ceil((targetAbsoluteBeat - 0.0001) / beatUnit) * beatUnit;
     lastBeatRef.current = 0;
     lastVisualBeatRef.current = 0;
     if (backdropProgressRef.current) backdropProgressRef.current.style.transform = "scaleX(0)";
@@ -3241,6 +3241,17 @@ export default function SetlistPerformanceRoomPage() {
     const secPerBeat = 60 / tempo;
     const beatsPerMeasure = getTimelineMeter(activeSong.section_timings).quarterBeatsPerMeasure;
 
+    if (offsetSec > 0) {
+      segments.push({
+        label: "Pre-Roll",
+        start: 0,
+        end: offsetSec,
+        duration: offsetSec,
+        color: "bg-zinc-600",
+        sectionIndex: -1,
+      });
+    }
+
     let currentStartTime = offsetSec;
 
     sections.forEach((sec, idx) => {
@@ -3991,6 +4002,14 @@ export default function SetlistPerformanceRoomPage() {
              stemWaveforms={multitrack.waveforms}
              onToggleStemMute={multitrack.toggleStemMute}
              onToggleStemSolo={multitrack.toggleStemSolo}
+             canSwipePrevTrack={currentTrackIndex > 0}
+             canSwipeNextTrack={currentTrackIndex < tracksList.length - 1}
+             onSwipeTrack={(direction) => {
+               const nextIdx = currentTrackIndex + direction;
+               if (nextIdx >= 0 && nextIdx < tracksList.length) {
+                 handleUserSelectTrackBadge(nextIdx);
+               }
+             }}
           />
         </div>
       ) : (
@@ -4347,8 +4366,10 @@ export default function SetlistPerformanceRoomPage() {
                 <div className="p-8 text-center text-outline font-body-compact italic">No chapters available for this arrangement.</div>
               ) : (
                 songSegments.map((seg, idx) => {
-                  const isActive = currentSectionIndex === seg.sectionIndex;
-                  const isQueued = queuedSectionIndex === seg.sectionIndex; // ✅ Track Queue State
+                  const isPreRoll = seg.sectionIndex < 0;
+                  const isInPreRoll = currentSectionIndex === 0 && (isPlayingFlow ? tracksPlayheadBeat < 0 : (explicitScrubBeat ?? 0) < 0);
+                  const isActive = isPreRoll ? isInPreRoll : (currentSectionIndex === seg.sectionIndex && !isInPreRoll);
+                  const isQueued = !isPreRoll && queuedSectionIndex === seg.sectionIndex; // ✅ Track Queue State
                   const isMD = localPresenceUser?.isMD;
 
                   return (
@@ -4367,7 +4388,7 @@ export default function SetlistPerformanceRoomPage() {
                       {isMD && !isActive ? (
                         <div className="flex items-center gap-2 shrink-0">
                           {/* ✅ SURGICAL ADDITION: Explicit Queue Button */}
-                          {!isQueued && (
+                          {!isPreRoll && !isQueued && (
                             <button
                               onClick={(e) => {
                                   e.stopPropagation(); // ✅ Prevents modal closure
@@ -4388,6 +4409,21 @@ export default function SetlistPerformanceRoomPage() {
                             onClick={(e) => {
                                 e.stopPropagation(); // ✅ Prevents modal closure
                                 jumpReasonRef.current = isPlayingFlow ? "Queued" : "Quick Play";
+                                if (isPreRoll) {
+                                  const preRollBeat = getYoutubeStartBeat(
+                                    activeSongRef.current?.tempo || 75,
+                                    activeSongRef.current?.youtube_sync_offset_ms || 0
+                                  );
+                                  if (!isPlayingFlow) {
+                                    setExplicitScrubBeat(null);
+                                    currentSectionIndexRef.current = 0;
+                                    setCurrentSectionIndex(0);
+                                    executeStartSequence(audioSourceRef.current === "youtube" && !localMode && localPresenceUserRef.current?.isMD === true && isYoutubeSyncEnabled && !!youtubeVideoId);
+                                  } else {
+                                    handleSectionInteractiveSelection(0, currentTrackIndex, preRollBeat);
+                                  }
+                                  return;
+                                }
                                 if (!isPlayingFlow) {
                                   // ✅ SURGICAL FIX: "Play Now" while stopped actually STARTS the playback from this chapter!
                                   currentSectionIndexRef.current = seg.sectionIndex;

@@ -32,12 +32,26 @@ export const setGuideCueVolume = (volume: number) => {
   guideCueVolume = Math.max(0, Math.min(1, volume));
 };
 
+let hasUnlockedWebAudio = false;
+
 export const initAudioContext = () => {
   if (typeof window !== "undefined" && !globalAudioContext) {
     globalAudioContext = new (window.AudioContext || (window as any).webkitAudioContext)();
   }
-  if (globalAudioContext && globalAudioContext.state === "suspended") {
-    globalAudioContext.resume();
+  if (!globalAudioContext) return;
+  if (globalAudioContext.state !== "running") {
+    void globalAudioContext.resume().catch(() => {});
+  }
+  // Prime Android/iOS WebView audio hardware with a 1-sample silent buffer on user gesture
+  if (!hasUnlockedWebAudio) {
+    try {
+      const silentBuffer = globalAudioContext.createBuffer(1, 1, 22050);
+      const source = globalAudioContext.createBufferSource();
+      source.buffer = silentBuffer;
+      source.connect(globalAudioContext.destination);
+      source.start(0);
+      hasUnlockedWebAudio = true;
+    } catch {}
   }
 };
 

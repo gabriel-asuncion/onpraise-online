@@ -103,5 +103,5 @@ export default function PageSkeleton({ message = "Loading...", variant = "dashbo
     case "song-review": skeleton = <SongLibrarySkeleton review />; break;
     case "song-editor": skeleton = <SongEditorSkeleton />; break;
   }
-  return <div aria-busy="true" aria-label={message} className="fixed inset-0 z-[500000] min-h-[100dvh] w-full overflow-y-auto bg-surface">{skeleton}<span className="sr-only" role="status">{message}</span></div>;
+  return <div aria-busy="true" aria-label={message} className="flex-1 h-full w-full overflow-y-auto bg-surface">{skeleton}<span className="sr-only" role="status">{message}</span></div>;
 }

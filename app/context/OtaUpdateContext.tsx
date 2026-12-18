@@ -7,6 +7,13 @@ import { CapacitorUpdater } from "@capgo/capacitor-updater";
 import { isNativeApp } from "../../lib/native-platform";
 import { isNativePlaybackActive, NATIVE_PLAYBACK_EVENT } from "../../lib/native-playback";
 
+export interface PatchReleaseNote {
+  version: string;
+  title?: string;
+  releaseDate?: string;
+  changelog: string[];
+}
+
 export interface UpdateManifest {
   version: string;
   minNativeVersion: string;
@@ -14,6 +21,7 @@ export interface UpdateManifest {
   apkUrl: string;
   checksum?: string;
   changelog: string[];
+  releases?: PatchReleaseNote[];
   title?: string;
   releaseDate?: string;
   forceUpdate?: boolean;
@@ -46,6 +54,7 @@ interface OtaUpdateContextValue {
   status: OtaCheckStatus;
   errorMessage: string | null;
   manifest: UpdateManifest | null;
+  patchHistory: PatchReleaseNote[];
   readyUpdate: ReadyUpdate | null;
   apkUpdate: UpdateManifest | null;
   lastCheckedAt: string | null;
@@ -72,7 +81,19 @@ function isManifest(value: unknown): value is UpdateManifest {
     record.changelog.every((item) => typeof item === "string") &&
     (record.title === undefined || typeof record.title === "string") &&
     (record.releaseDate === undefined || typeof record.releaseDate === "string") &&
-    (record.forceUpdate === undefined || typeof record.forceUpdate === "boolean")
+    (record.forceUpdate === undefined || typeof record.forceUpdate === "boolean") &&
+    (record.releases === undefined ||
+      (Array.isArray(record.releases) &&
+        record.releases.every(
+          (entry) =>
+            entry &&
+            typeof entry === "object" &&
+            typeof (entry as Record<string, unknown>).version === "string" &&
+            Array.isArray((entry as Record<string, unknown>).changelog) &&
+            ((entry as Record<string, unknown>).changelog as unknown[]).every(
+              (line) => typeof line === "string",
+            ),
+        )))
   );
 }
 
@@ -234,9 +255,41 @@ export function OtaUpdateProvider({ children }: { children: React.ReactNode }) {
   );
 
   useEffect(() => {
-    if (!isNative || !manifestUrl) return;
-    void checkForUpdates({ manual: false });
+    if (!manifestUrl) return;
+    if (isNative) {
+      void checkForUpdates({ manual: false });
+      return;
+    }
+    let active = true;
+    void fetch(buildManifestRequestUrl(manifestUrl, true), { cache: "no-store" })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((raw: unknown) => {
+        if (!active || !isManifest(raw)) return;
+        setManifest(raw);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
   }, [checkForUpdates, isNative, manifestUrl]);
+
+  const patchHistory = useMemo<PatchReleaseNote[]>(() => {
+    if (!manifest) return [];
+    if (manifest.releases && manifest.releases.length > 0) {
+      return manifest.releases;
+    }
+    if (manifest.changelog.length > 0) {
+      return [
+        {
+          version: manifest.version,
+          title: manifest.title,
+          releaseDate: manifest.releaseDate,
+          changelog: manifest.changelog,
+        },
+      ];
+    }
+    return [];
+  }, [manifest]);
 
   const updateVisibility = useCallback(() => {
     const activeTarget = apkUpdate ?? readyUpdate?.manifest ?? null;
@@ -281,6 +334,7 @@ export function OtaUpdateProvider({ children }: { children: React.ReactNode }) {
       status,
       errorMessage,
       manifest,
+      patchHistory,
       readyUpdate,
       apkUpdate,
       lastCheckedAt,
@@ -300,6 +354,7 @@ export function OtaUpdateProvider({ children }: { children: React.ReactNode }) {
       isPromptVisible,
       lastCheckedAt,
       manifest,
+      patchHistory,
       nativeVersion,
       readyUpdate,
       status,
